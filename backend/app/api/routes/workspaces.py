@@ -41,21 +41,23 @@ async def list_workspaces(
     cursor = db["workspaces"].find({"user_id": current_user["_id"]}).sort("created_at", 1).skip(offset)
     docs = await cursor.to_list(length=limit)
 
-    # Auto-create a workspace if an older user account has none
-    if not docs:
-        now = datetime.now(timezone.utc)
-        ws_id = f"ws_{uuid.uuid4().hex[:12]}"
-        new_ws = {
-            "_id": ws_id,
-            "user_id": current_user["_id"],
-            "name": "My Workspace",
-            "description": "Personal multimodal PDF knowledge base",
-            "pinecone_namespace": ws_id,
-            "created_at": now,
-            "updated_at": now,
-        }
-        await db["workspaces"].insert_one(new_ws)
-        docs = [new_ws]
+    # Auto-create a workspace only if an older user account has zero workspaces
+    if not docs and offset == 0:
+        total = await db["workspaces"].count_documents({"user_id": current_user["_id"]})
+        if total == 0:
+            now = datetime.now(timezone.utc)
+            ws_id = f"ws_{uuid.uuid4().hex[:12]}"
+            new_ws = {
+                "_id": ws_id,
+                "user_id": current_user["_id"],
+                "name": "My Workspace",
+                "description": "Personal multimodal PDF knowledge base",
+                "pinecone_namespace": ws_id,
+                "created_at": now,
+                "updated_at": now,
+            }
+            await db["workspaces"].insert_one(new_ws)
+            docs = [new_ws]
 
     ws_ids = [doc["_id"] for doc in docs]
     counts_by_ws: dict[str, int] = {}

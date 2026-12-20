@@ -79,8 +79,6 @@ class UserOut(BaseModel):
 
 
 class AuthResponse(BaseModel):
-    access_token: str
-    token_type: Literal["bearer"] = "bearer"
     user: UserOut
 
 
@@ -226,7 +224,6 @@ class ChatQueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=4000)
     top_k: int = Field(default=6, ge=1, le=20)
     max_images: int = Field(default=3, ge=0, le=6)
-    response_language: str = Field(default="auto", max_length=32)
 
 
 class ChatMessageOut(BaseModel):

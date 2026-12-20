@@ -3,10 +3,9 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Circle, Eye, EyeOff, FileText, Layers } from "lucide-react";
+import { Eye, EyeOff, FileText } from "lucide-react";
 import { Brand, studio } from "../Brand";
-import { getApiUrl, passwordTooLong, setAuth } from "@/lib/auth";
-import type { AuthResponse } from "@/types";
+import { getApiUrl, passwordTooLong } from "@/lib/auth";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -54,10 +53,11 @@ export default function LoginPage() {
       const res = await fetch(`${getApiUrl()}/api/v1/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ email: cleanEmail, password }),
       });
       const data = await res.json().catch(() => null);
-      if (!data || (res.ok && (!data.access_token || !data.user))) {
+      if (!data || (res.ok && !data.user)) {
         throw new Error("Sign-in service unavailable. Please try again.");
       }
       if (!res.ok) {
@@ -70,8 +70,6 @@ export default function LoginPage() {
         throw new Error(detail);
       }
 
-      const authData = data as AuthResponse;
-      setAuth(authData.access_token, authData.user);
       router.push("/workspace");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in.");

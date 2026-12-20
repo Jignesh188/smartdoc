@@ -110,7 +110,7 @@ class PineconeManager:
     async def visible(self, namespace, record):
         """Check query visibility using an opaque parent ID, never document text."""
         index = await asyncio.to_thread(self._get_writer, len(record["values"]))
-        for delay in (0, .3, 1, 2):
+        for delay in (0, 0.5, 1, 2, 3, 4, 5):
             if delay:
                 await asyncio.sleep(delay)
             result = await asyncio.to_thread(

@@ -10,7 +10,7 @@ async function checkpoint(id: string, operation: "advance" | "expiry") {
     method: "POST",
     headers: { Authorization: `Bearer ${secret}`, ...protectionHeaders() },
     redirect: "error",
-    signal: AbortSignal.timeout(230000),
+    signal: AbortSignal.timeout(55000),
   });
   if (!result.ok) throw new Error(`PDF checkpoint failed (${result.status})`);
   return (await result.json()) as {

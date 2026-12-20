@@ -30,8 +30,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { authFetch, getApiUrl, getToken, logoutSession } from "@/lib/auth";
-import { PDF_LIMIT, uploadPdf } from "@/lib/pdfUpload";
+import {
+  authFetch,
+  getApiUrl,
+  logoutSession,
+  refreshSession,
+} from "@/lib/auth";
+import { ACCOUNT_QUOTA_BYTES, uploadPdf } from "@/lib/pdfUpload";
 import type {
   ChatMessageItem,
   ChatSessionItem,
@@ -244,9 +249,12 @@ function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
+    const el = ref.current;
+    if (!el) return;
+    if (!el.open) el.showModal();
+    return () => {
+      if (el.open) el.close();
+    };
   }, []);
   return (
     <dialog
@@ -270,7 +278,7 @@ function Dialog({
     </dialog>
   );
 }
-const size = (s: SourceItem) => (s.file_size_bytes / 1e6).toFixed(2) + " MB";
+const size = (s: SourceItem) => (s.file_size_bytes / 1048576).toFixed(2) + " MB";
 const status = (s: SourceItem) =>
   s.status === "indexed"
     ? "Ready"
@@ -291,6 +299,12 @@ export default function WorkspacePage() {
     [zoom, setZoom] = useState(1);
   const [galleryFilter, setGalleryFilter] = useState("");
   const [copied, setCopied] = useState("");
+  const [shortcutLabel, setShortcutLabel] = useState("Ctrl+K");
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)) {
+      setShortcutLabel("⌘K");
+    }
+  }, []);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -312,7 +326,7 @@ export default function WorkspacePage() {
   const [authError, setAuthError] = useState(false);
 
   const [sources, setSources] = useState<SourceItem[]>([]);
-  const [quota, setQuota] = useState({ used_bytes: 0, limit_bytes: PDF_LIMIT });
+  const [quota, setQuota] = useState({ used_bytes: 0, limit_bytes: ACCOUNT_QUOTA_BYTES });
   const refreshing = useRef(false);
   const refreshAgain = useRef(false);
   const sourceVersion = useRef("");
@@ -326,7 +340,6 @@ export default function WorkspacePage() {
 
   const [question, setQuestion] = useState("");
   const [topK, setTopK] = useState(6);
-  const [responseLang, setResponseLang] = useState("auto");
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [asking, setAsking] = useState(false);
@@ -529,36 +542,40 @@ export default function WorkspacePage() {
       setAuthChecking(true);
       router.replace("/login");
     };
-    if (!getToken()) {
-      endSession();
-      return;
-    }
     const controller = new AbortController();
     const { signal } = controller;
+    let refreshTimer: ReturnType<typeof setInterval> | null = null;
     window.addEventListener("smartdoc-session-ended", endSession);
     const init = async () => {
       try {
         const me = await authFetch(`${getApiUrl()}/api/v1/auth/me`, { signal });
+        if (me.status === 401 || me.status === 403) return;
         if (!me.ok) throw new Error();
         const profile: UserProfile = await me.json();
         const ws = await authFetch(`${getApiUrl()}/api/v1/workspaces`, {
           signal,
         });
+        if (ws.status === 401 || ws.status === 403) return;
         if (!ws.ok) throw new Error();
         const list: WorkspaceItem[] = await ws.json();
         if (!list.length) throw new Error();
-        if (!signal.aborted && getToken()) {
+        if (!signal.aborted) {
           setUser(profile);
           setWorkspace(list[0]);
           setAuthChecking(false);
+          void refreshSession();
+          refreshTimer = setInterval(() => {
+            void refreshSession();
+          }, 30 * 60 * 1000);
         }
       } catch {
-        if (!signal.aborted && getToken()) setAuthError(true);
+        if (!signal.aborted) setAuthError(true);
       }
     };
     init();
     return () => {
       controller.abort();
+      if (refreshTimer) clearInterval(refreshTimer);
       window.removeEventListener("smartdoc-session-ended", endSession);
     };
   }, [router]);
@@ -882,12 +899,18 @@ export default function WorkspacePage() {
             session_id: sessionId,
             question: trimmed,
             top_k: topK,
-            response_language: responseLang,
           }),
         });
         if (res.status === 401 || res.status === 403) return;
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Query failed");
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          throw new Error(
+            (typeof data?.detail === "string" && data.detail) ||
+              (res.status === 504
+                ? "The request timed out. Please try again."
+                : "Query failed. Please try again."),
+          );
+        }
         if (activeStreamIdRef.current !== loadingTurn.id) return;
         setSessionId(data.session_id);
         fetchSessions();
@@ -898,6 +921,7 @@ export default function WorkspacePage() {
           ),
         );
       } catch (err) {
+        if (activeStreamIdRef.current !== loadingTurn.id) return;
         activeStreamIdRef.current = null;
         setTurns((prev) =>
           prev.map((t) =>
@@ -912,10 +936,15 @@ export default function WorkspacePage() {
           ),
         );
       } finally {
-        setAsking(false);
+        if (
+          activeStreamIdRef.current === loadingTurn.id ||
+          activeStreamIdRef.current === null
+        ) {
+          setAsking(false);
+        }
       }
     },
-    [question, asking, workspace, sessionId, topK, responseLang, fetchSessions],
+    [question, asking, workspace, sessionId, topK, fetchSessions],
   );
 
   if (authChecking)
@@ -1176,7 +1205,7 @@ export default function WorkspacePage() {
         </button>
         <button onClick={() => setSearch("")}>
           <Search />
-          Search conversations <kbd>⌘K</kbd>
+          Search conversations <kbd>{shortcutLabel}</kbd>
         </button>
         <nav>{nav}</nav>
         <div className="history">
@@ -1441,7 +1470,7 @@ export default function WorkspacePage() {
                     {s.status === "failed" ? (
                       <button onClick={upload}>
                         <RefreshCw />
-                        Retry
+                        Re-upload
                       </button>
                     ) : (
                       <button
@@ -1549,17 +1578,6 @@ export default function WorkspacePage() {
             <div className="card">
               <h3>AI & reading preferences</h3>
               <p>These settings apply to this visit.</p>
-              <label>
-                Response language
-                <select
-                  value={responseLang}
-                  onChange={(e) => setResponseLang(e.target.value)}
-                >
-                  {["auto", "English", "Hindi", "Gujarati"].map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </label>
               <label>
                 Evidence results
                 <select

@@ -6,8 +6,7 @@ from typing import Any
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import HTTPException, Request, Response, status
 from pymongo.errors import PyMongoError
 
 from app.core.config import get_settings
@@ -16,7 +15,33 @@ from app.core.logger import get_logger
 from app.models.collections import Collections
 
 logger = get_logger("security")
-bearer_scheme = HTTPBearer(auto_error=False)
+AUTH_COOKIE_NAME = "smartdoc_token"
+
+
+def set_auth_cookie(response: Response, token: str) -> None:
+    """Attach the session JWT in an HttpOnly SameSite cookie for same-origin protection."""
+    settings = get_settings()
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="lax",
+        max_age=settings.JWT_EXPIRE_MINUTES * 60,
+        path="/",
+    )
+
+
+def clear_auth_cookie(response: Response) -> None:
+    """Remove the HttpOnly auth cookie on logout or account deletion."""
+    settings = get_settings()
+    response.delete_cookie(
+        key=AUTH_COOKIE_NAME,
+        httponly=True,
+        secure=settings.is_production,
+        samesite="lax",
+        path="/",
+    )
 
 
 def hash_password(plain_password: str) -> str:
@@ -100,16 +125,33 @@ def decode_access_token(token: str) -> dict[str, Any]:
         ) from exc
 
 
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-) -> dict[str, Any]:
-    if credentials is None or not credentials.credentials:
+async def refresh_auth_session(jti: str, user_id: str, email: str) -> str:
+    """Rotate the expiration window on an active server-side session and return a fresh JWT."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
+    db = mongo_manager.db
+    updated = await db[Collections.AUTH_SESSIONS].find_one_and_update(
+        {"_id": jti, "user_id": user_id, "revoked": False, "expires_at": {"$gt": now}},
+        {"$set": {"expires_at": expires_at, "refreshed_at": now}},
+    )
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has expired or been signed out.",
+        )
+    return create_access_token(user_id=user_id, email=email, jti=jti)
+
+
+async def get_current_user(request: Request) -> dict[str, Any]:
+    token = request.cookies.get(AUTH_COOKIE_NAME)
+    if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required.",
         )
 
-    payload = decode_access_token(credentials.credentials)
+    payload = decode_access_token(token)
     user_id = payload.get("sub")
     jti = payload.get("jti")
     if not user_id or not jti:

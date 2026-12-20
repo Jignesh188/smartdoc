@@ -2,35 +2,21 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { clearAuth, getApiUrl, getToken } from "@/lib/auth";
+import { getApiUrl } from "@/lib/auth";
 
 export default function LandingPage() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   useEffect(() => {
-    const token = getToken();
-    if (!token) {
-      setIsLoggedIn(false);
-      return;
-    }
-
     let cancelled = false;
     fetch(`${getApiUrl()}/api/v1/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
+      credentials: "include",
     })
       .then((res) => {
-        if (cancelled) return;
-        if (res.ok) {
-          setIsLoggedIn(true);
-        } else if ((res.status === 401 || res.status === 403) && getToken() === token) {
-          clearAuth();
-          setIsLoggedIn(false);
-        }
+        if (!cancelled) setIsLoggedIn(res.ok);
       })
       .catch(() => {
-        if (!cancelled) {
-          setIsLoggedIn(false);
-        }
+        if (!cancelled) setIsLoggedIn(false);
       });
 
     return () => {
@@ -240,7 +226,7 @@ export default function LandingPage() {
         </ol>
       </main>
 
-      <details className="mx-6 mb-10 border-t py-5" style={{borderColor:"var(--line)"}}>
+      <details id="faq" className="mx-6 mb-10 border-t py-5" style={{borderColor:"var(--line)"}}>
         <summary className="cursor-pointer font-medium">Which PDFs can I upload?</summary>
         <p className="mt-3 max-w-2xl">Upload PDFs up to 4.5 MB each, with 20 MB across your account. There’s no page count limit. Documents and extracted evidence expire after seven days. Open a citation to check the original page.</p>
       </details>
@@ -264,7 +250,7 @@ export default function LandingPage() {
 
           <div className="flex flex-wrap gap-4">
             <Link
-              href="#"
+              href="#pipeline"
               className="no-underline uppercase tracking-[0.08em] transition-colors"
               style={{
                 fontSize: "14px",
@@ -272,10 +258,10 @@ export default function LandingPage() {
                 color: "var(--ink-80)",
               }}
             >
-              GitHub
+              Pipeline
             </Link>
             <Link
-              href="#"
+              href="#faq"
               className="no-underline uppercase tracking-[0.08em] transition-colors"
               style={{
                 fontSize: "14px",
@@ -283,7 +269,7 @@ export default function LandingPage() {
                 color: "var(--ink-80)",
               }}
             >
-              LinkedIn
+              Upload limits
             </Link>
           </div>
         </div>
@@ -306,7 +292,7 @@ export default function LandingPage() {
 
         <div className="flex flex-wrap items-center justify-between gap-4">
           <Link
-            href="#"
+            href="#faq"
             className="no-underline uppercase tracking-[0.08em]"
             style={{
               fontSize: "14px",
@@ -314,7 +300,7 @@ export default function LandingPage() {
               color: "var(--ink-80)",
             }}
           >
-            Privacy and terms
+            Data retention
           </Link>
           <div className="flex flex-wrap items-center gap-4">
             <Link

@@ -216,7 +216,20 @@ async def prepare(source, offset):
     if len(values) != len(unique):
         raise RuntimeError("Incomplete embedding batch")
     lookup = dict(zip(unique, values))
-    return batch, [lookup[text] for text in texts], fingerprint
+    kept_vectors: list[list[float]] = []
+    skipped = 0
+    for chunk in batch:
+        if not chunk.text_for_embedding:
+            continue
+        vec = lookup[chunk.text_for_embedding]
+        if vec is None:
+            chunk.text_for_embedding = ""
+            skipped += 1
+        else:
+            kept_vectors.append(vec)
+    if skipped:
+        source["_skipped_safety_chunks"] = source.get("_skipped_safety_chunks", 0) + skipped
+    return batch, kept_vectors, fingerprint
 
 
 async def write_batch(source, batch, vectors):
@@ -294,6 +307,8 @@ async def publish_batch(source, prepared):
     warnings = set(source.get("warnings", []))
     if any(c.image_hash and not c.text_for_embedding for c in batch):
         warnings.add("Some figures have no description. Only extracted text and available captions are searchable.")
+    if source.pop("_skipped_safety_chunks", 0):
+        warnings.add("Some chunks were skipped because they were rejected by the embedding safety filter.")
     fields = {**counts, "embedded": end, "chunk_count": sum(counts.values()),
               "searchable": bool(source.get("searchable") or written), "retry_offset": None,
               "published_page": batch[-1].page_number, "warnings": sorted(warnings)}
@@ -350,7 +365,7 @@ async def process(source):
             # Publish a first batch early and retain the verified PDF for subsequent ranges.
             if source["staged"] and not source.get("embedded"):
                 await publish_batch(source, await prepare(source, 0))
-            if source["next_page"] > initial_page and time.monotonic() - started > 80:
+            if source["next_page"] > initial_page and time.monotonic() - started > 20:
                 return {"wait": 0}
             await extract(source, data)
         del data
@@ -360,9 +375,9 @@ async def process(source):
             await checkpoint(source, {"status": "indexed", "stage": "completed",
                                      "progress_percent": 100, "completed_at": now()})
             return {"wait": 0}
-        if time.monotonic() - started > 60:
+        if time.monotonic() - started > 18:
             return {"wait": 0}
-    await pipeline(source, started + 70)
+    await pipeline(source, started + 20)
     return {"wait": 0}
 
 
@@ -380,7 +395,7 @@ async def advance(sid):
          "status": "processing",
          "$and": [{"$or": [{"locked_until": None}, {"locked_until": {"$lte": now()}}]},
                   {"$or": [{"retry_at": None}, {"retry_at": {"$lte": now()}}]}]},
-        {"$set": {"locked_until": now() + timedelta(minutes=4), "lease": uuid.uuid4().hex},
+        {"$set": {"locked_until": now() + timedelta(minutes=2), "lease": uuid.uuid4().hex},
          "$inc": {"attempts": 1}}, return_document=ReturnDocument.AFTER,
     )
     if not source:
@@ -393,7 +408,7 @@ async def advance(sid):
             raise InvalidPDF("PDF processing was interrupted repeatedly. Please re-upload.")
         warmup = asyncio.create_task(pinecone_manager.warm_writer())
         try:
-            result = await asyncio.wait_for(process(source), timeout=200)
+            result = await asyncio.wait_for(process(source), timeout=45)
         finally:
             warmup.cancel()
             await asyncio.gather(warmup, return_exceptions=True)
@@ -418,7 +433,7 @@ async def advance(sid):
     async def commit(session):
         saved = await db.sources.update_one(
             fence(source), {"$set": {**fields, "updated_at": now()},
-                            "$unset": {"locked_until": "", "lease": ""}}, session=session)
+                            "$unset": {"locked_until": "", "lease": "", "recovering": ""}}, session=session)
         if saved.matched_count and fields.get("status") == "failed":
             current = await db.sources.find_one({"_id": sid}, session=session)
             await schedule_cleanup(current, session)

@@ -37,6 +37,7 @@ class MongoManager:
             minPoolSize=0,
             serverSelectionTimeoutMS=5000,
             uuidRepresentation="standard",
+            tz_aware=True,
         )
         db = client[settings.MONGODB_DB_NAME]
         try:

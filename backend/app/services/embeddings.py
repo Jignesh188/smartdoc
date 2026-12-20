@@ -60,9 +60,32 @@ class NvidiaEmbeddingService:
                     extra_body={"input_type": "passage", "truncate": "END"},
                 )
             except Exception as exc:
-                if getattr(exc, "status_code", None) == 429:
-                    retry = exc.response.headers.get("retry-after", "")
+                status_code = getattr(exc, "status_code", None)
+                if status_code == 429:
+                    response = getattr(exc, "response", None)
+                    retry = response.headers.get("retry-after", "") if response else ""
                     raise RetryLater(int(retry) if retry.isdigit() else 60) from None
+                err_str = str(exc).lower()
+                is_bad_request = (
+                    status_code in (400, 422)
+                    or "content safety" in err_str
+                )
+                if is_bad_request:
+                    if len(texts) > 1:
+                        logger.warning(
+                            "Passage batch rejected (%s); retrying %d chunks individually",
+                            status_code or "bad_request",
+                            len(texts),
+                        )
+                        isolated: list[list[float] | None] = []
+                        for text in texts:
+                            isolated.extend(await self._embed_batch([text], input_type="passage"))
+                        return isolated  # type: ignore[return-value]
+                    logger.warning(
+                        "Skipping single passage rejected by embedding API (%s)",
+                        status_code or "content_safety",
+                    )
+                    return [None]  # type: ignore[list-item]
                 raise
             vectors = []
             for item in ordered_vectors(response, len(texts)):
@@ -76,7 +99,7 @@ class NvidiaEmbeddingService:
             logger.info("pdf embedding rows=%d seconds=%.3f", len(texts), time.monotonic() - start)
             return vectors
         try:
-            response = await client.embeddings.create(
+            response = await client.with_options(timeout=12.0, max_retries=1).embeddings.create(
                 model=settings.NVIDIA_EMBED_MODEL,
                 input=texts,
                 encoding_format="float",
@@ -93,7 +116,7 @@ class NvidiaEmbeddingService:
                 raise
             logger.warning("Embedding request rejected (%s), retrying without extra_body", exc)
             try:
-                response = await client.embeddings.create(
+                response = await client.with_options(timeout=12.0, max_retries=0).embeddings.create(
                     model=settings.NVIDIA_EMBED_MODEL,
                     input=texts,
                     encoding_format="float",
@@ -103,10 +126,10 @@ class NvidiaEmbeddingService:
                     self._dimension = len(vectors[0])
                 return vectors
             except Exception as retry_exc:
-                logger.error("Retry also failed: %s", retry_exc)
-                dim = self._dimension or settings.PINECONE_DIMENSION or 4096
-                logger.warning("Returning zero vectors (dim=%d) for %d texts due to content safety", dim, len(texts))
-                return [[0.0] * dim for _ in texts]
+                logger.error("Embedding retry also failed: %s", retry_exc)
+                raise RuntimeError(
+                    "This question could not be processed by the embedding service."
+                ) from retry_exc
 
     async def embed_passages(self, texts: list[str]) -> list[list[float]]:
         """Embeds document chunks in configurable batches."""

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import secrets
-from datetime import timezone
 from pathlib import Path
 from typing import Any
 
@@ -34,12 +33,12 @@ def _to_source_out(doc: dict[str, Any]) -> SourceOut:
         chunks_total=doc.get("staged", 0),
         searchable=doc.get("searchable", doc["status"] == "indexed"),
         published_page=doc.get("published_page", 0),
-        retry_at=doc["retry_at"].replace(tzinfo=timezone.utc) if doc.get("retry_at") else None,
+        retry_at=doc.get("retry_at"),
         content_hash=doc["content_hash"],
         detected_language=doc.get("detected_language", "en"),
         status=doc["status"],
         stage=doc.get("stage"),
-        delete_at=doc["delete_at"].replace(tzinfo=timezone.utc) if doc.get("delete_at") else None,
+        delete_at=doc.get("delete_at"),
         progress_percent=doc.get("progress_percent", 0),
         error_message=doc.get("error_message"),
         warnings=doc.get("warnings", []),
@@ -79,7 +78,7 @@ async def upload(request: Request, workspace_id: str = Query(min_length=1, max_l
                  filename: str = Query(min_length=5, max_length=255), current_user=Depends(get_current_user)):
     uid = current_user["_id"]
     await enforce_rate_limit("pdf_upload", uid, max_requests=20, window_seconds=60)
-    if request.headers.get("content-type", "").split(";")[0] != "application/pdf":
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/pdf":
         raise HTTPException(415, "Only PDF files are accepted.")
     data = bytearray()
     async for part in request.stream():
@@ -126,7 +125,7 @@ async def workflow_expiry(source_id: str):
         active = await mongo_manager.db.sources.find_one(
             {"_id": source_id, "status": "processing"}, {"updated_at": 1, "recovering": 1})
         if active:
-            if active.get("recovering") or active["updated_at"].replace(tzinfo=timezone.utc) < storage.now() - storage.STALL:
+            if active.get("recovering") or active["updated_at"] < storage.now() - storage.STALL:
                 await mongo_manager.db.sources.update_one({"_id": source_id}, {"$set": {"recovering": True}})
                 return {"wait": wait, "recover": True}
             wait = min(wait, 300)
@@ -247,9 +246,23 @@ async def get_extracted_images_gallery(
     await _verify_workspace_owner(workspace_id, current_user["_id"])
     db = mongo_manager.db
 
-    indexed = await db.sources.distinct("_id", {
-        "workspace_id": workspace_id, "user_id": current_user["_id"], "status": "indexed", **storage.unexpired()
-    })
+    sources = await db.sources.find(
+        {
+            "workspace_id": workspace_id,
+            "user_id": current_user["_id"],
+            "$or": [{"status": "indexed"}, {"status": "processing", "searchable": True}],
+            **storage.unexpired(),
+        },
+        {"_id": 1, "status": 1, "embedded": 1},
+    ).to_list(length=None)
+    source_filters = []
+    for src in sources:
+        if src["status"] == "indexed":
+            source_filters.append({"source_id": src["_id"]})
+        else:
+            source_filters.append({"source_id": src["_id"], **storage.visible_rows(src)})
+    if not source_filters:
+        return []
     cursor = (
         db["raw_evidence"]
         .find(
@@ -257,8 +270,8 @@ async def get_extracted_images_gallery(
                 "workspace_id": workspace_id,
                 "user_id": current_user["_id"],
                 "kind": "image",
-                "source_id": {"$in": indexed},
                 "image_url": {"$ne": None},
+                "$or": source_filters,
             }
         )
         .sort([("source_title", 1), ("page_number", 1), ("chunk_index", 1)])

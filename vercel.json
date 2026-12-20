@@ -5,7 +5,7 @@
       "root": "backend",
       "framework": "fastapi",
       "entrypoint": "app/main.py",
-      "functions": { "**/*.py": { "maxDuration": 300 } }
+      "functions": { "**/*.py": { "maxDuration": 60 } }
     },
     "frontend": {
       "root": "frontend",

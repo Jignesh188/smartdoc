@@ -1,7 +1,7 @@
-import { authFetch, getToken } from "./auth";
+import { authFetch } from "./auth";
 import type { SourceItem } from "@/types";
 
-export const PDF_LIMIT = 20 * 1024 * 1024;
+export const ACCOUNT_QUOTA_BYTES = 20 * 1024 * 1024;
 
 interface Reservation {
   source: SourceItem;
@@ -13,11 +13,8 @@ class UploadError extends Error {}
 async function sendPdf(
   url: string,
   init: RequestInit,
-  token: string,
 ): Promise<Reservation> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (getToken() !== token)
-      throw new UploadError("Sign in again to resume your upload.");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 90000);
     try {
@@ -55,8 +52,6 @@ export async function uploadPdf(
   workspaceId: string,
   progress: (percent: number) => void,
 ) {
-  const token = getToken();
-  if (!token) throw new UploadError("Sign in to upload.");
   if (!file.name.toLowerCase().endsWith(".pdf"))
     throw new UploadError("Choose a .pdf file.");
   if (!file.size) throw new UploadError("This PDF is empty.");
@@ -69,15 +64,11 @@ export async function uploadPdf(
     workspace_id: workspaceId,
     filename: file.name,
   });
-  const result = await sendPdf(
-    "/pdf/start?" + query,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/pdf" },
-      body: file,
-    },
-    token,
-  );
+  const result = await sendPdf("/pdf/start?" + query, {
+    method: "POST",
+    headers: { "Content-Type": "application/pdf" },
+    body: file,
+  });
   progress(100);
   return result;
 }

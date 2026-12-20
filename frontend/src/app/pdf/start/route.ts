@@ -13,8 +13,8 @@ async function schedule(flow: typeof indexPdf, id: string, key: string) {
 }
 
 export async function POST(req: Request) {
-  const authorization = req.headers.get("authorization");
-  if (!authorization)
+  const cookie = req.headers.get("cookie");
+  if (!cookie || !cookie.includes("smartdoc_token="))
     return Response.json({ detail: "Sign in first." }, { status: 401 });
   if (!process.env.CRON_SECRET) {
     return Response.json(
@@ -27,31 +27,71 @@ export async function POST(req: Request) {
     workspace_id: params.get("workspace_id") || "",
     filename: params.get("filename") || "",
   });
-  const data = await req.arrayBuffer();
+  let data: ArrayBuffer;
+  try {
+    data = await req.arrayBuffer();
+  } catch {
+    return Response.json(
+      { detail: "Could not read the uploaded PDF." },
+      { status: 400 },
+    );
+  }
   if (data.byteLength > 4_500_000) {
     return Response.json(
       { detail: "Choose a PDF up to 4.5 MB." },
       { status: 413 },
     );
   }
-  const upstream = await fetch(pdfBackend() + "/upload?" + query, {
-    method: "POST",
-    headers: {
-      authorization,
-      "Content-Type": "application/pdf",
-      ...protectionHeaders(),
-    },
-    body: data,
-    redirect: "error",
-  });
-  if (!upstream.ok)
-    return new Response(upstream.body, { status: upstream.status });
-  const { source, duplicate } = await upstream.json();
+  let upstream: Response;
+  try {
+    upstream = await fetch(pdfBackend() + "/upload?" + query, {
+      method: "POST",
+      headers: {
+        cookie,
+        "Content-Type": "application/pdf",
+        ...protectionHeaders(),
+      },
+      body: data,
+      redirect: "error",
+    });
+  } catch {
+    return Response.json(
+      { detail: "PDF upload service is temporarily unavailable." },
+      { status: 502 },
+    );
+  }
+  if (!upstream.ok) {
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: {
+        "Content-Type":
+          upstream.headers.get("content-type") || "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+  let payload: { source: { id: string; status: string }; duplicate: boolean };
+  try {
+    payload = await upstream.json();
+  } catch {
+    return Response.json(
+      { detail: "Invalid response from PDF upload service." },
+      { status: 502 },
+    );
+  }
+  const { source, duplicate } = payload;
   if (source.status === "processing") {
-    await Promise.all([
-      schedule(expirePdf, source.id, "expiry"),
-      schedule(indexPdf, source.id, "index"),
-    ]);
+    try {
+      await Promise.all([
+        schedule(expirePdf, source.id, "expiry"),
+        schedule(indexPdf, source.id, "index"),
+      ]);
+    } catch {
+      return Response.json(
+        { detail: "PDF saved, but background processing could not start." },
+        { status: 503 },
+      );
+    }
   }
   return Response.json(
     { source, duplicate },

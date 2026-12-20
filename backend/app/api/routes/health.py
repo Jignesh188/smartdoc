@@ -13,6 +13,10 @@ router = APIRouter(prefix="/health", tags=["Health"])
 @router.get("", response_model=HealthOut)
 async def health_check() -> HealthOut:
     settings = get_settings()
+    try:
+        await mongo_manager.connect()
+    except Exception:
+        pass
     mongo_ok = await mongo_manager.ping()
     return HealthOut(
         status="ok" if mongo_ok else "degraded",

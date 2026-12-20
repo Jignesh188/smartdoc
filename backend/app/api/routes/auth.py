@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import get_settings
@@ -16,10 +16,13 @@ from app.core.database import mongo_manager
 from app.core.logger import get_logger
 from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
 from app.core.security import (
+    clear_auth_cookie,
     create_auth_session,
     get_current_user,
     hash_password,
+    refresh_auth_session,
     revoke_auth_session,
+    set_auth_cookie,
     verify_password,
 )
 from app.core.vector_store import pinecone_manager
@@ -41,7 +44,7 @@ def _to_user_out(doc: dict[str, Any]) -> UserOut:
 
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-async def register(payload: RegisterRequest, request: Request) -> AuthResponse:
+async def register(payload: RegisterRequest, request: Request, response: Response) -> AuthResponse:
     await rate_limit_ip(request, "auth_register", max_requests=10, window_seconds=60)
     db = mongo_manager.db
     now = datetime.now(timezone.utc)
@@ -89,11 +92,12 @@ async def register(payload: RegisterRequest, request: Request) -> AuthResponse:
         raise
 
     logger.info("Registered new user user_id=%s workspace=%s", user_id, ws_id)
-    return AuthResponse(access_token=token, user=_to_user_out(user_doc))
+    set_auth_cookie(response, token)
+    return AuthResponse(user=_to_user_out(user_doc))
 
 
 @router.post("/login", response_model=AuthResponse)
-async def login(payload: LoginRequest, request: Request) -> AuthResponse:
+async def login(payload: LoginRequest, request: Request, response: Response) -> AuthResponse:
     ip_key = await rate_limit_ip(request, "auth_login", max_requests=15, window_seconds=60)
     account_key = await enforce_rate_limit("auth_login_acct", payload.email, max_requests=10, window_seconds=60)
     db = mongo_manager.db
@@ -126,13 +130,33 @@ async def login(payload: LoginRequest, request: Request) -> AuthResponse:
     )
     token = await create_auth_session(user_id=user["_id"], email=user["email"])
     logger.info("User signed in user_id=%s", user["_id"])
-    return AuthResponse(access_token=token, user=_to_user_out(user))
+    set_auth_cookie(response, token)
+    return AuthResponse(user=_to_user_out(user))
+
+
+@router.post("/refresh", response_model=AuthResponse)
+async def refresh_session(
+    response: Response,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> AuthResponse:
+    jti = str(current_user.get("_auth_jti", ""))
+    token = await refresh_auth_session(
+        jti=jti,
+        user_id=current_user["_id"],
+        email=current_user["email"],
+    )
+    set_auth_cookie(response, token)
+    return AuthResponse(user=_to_user_out(current_user))
 
 
 @router.post("/logout")
-async def logout(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+async def logout(
+    response: Response,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, str]:
     jti = str(current_user.get("_auth_jti", ""))
     await revoke_auth_session(jti)
+    clear_auth_cookie(response)
     logger.info("User signed out user_id=%s", current_user["_id"])
     return {"status": "logged_out"}
 
@@ -143,7 +167,10 @@ async def get_me(current_user: dict[str, Any] = Depends(get_current_user)) -> Us
 
 
 @router.delete("/me")
-async def delete_my_account(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+async def delete_my_account(
+    response: Response,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, str]:
     """Delete the authenticated user's account, workspaces, vectors, files, and chat history."""
     db = mongo_manager.db
     user_id = current_user["_id"]
@@ -172,4 +199,5 @@ async def delete_my_account(current_user: dict[str, Any] = Depends(get_current_u
     await db[Collections.USERS].delete_one({"_id": user_id})
 
     logger.info("Deleted user account and all associated data user_id=%s", user_id)
+    clear_auth_cookie(response)
     return {"status": "deleted", "user_id": user_id}

@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 
 from app.core.config import get_settings
@@ -26,7 +26,7 @@ from app.services.pdf_storage import unexpired, is_searchable
 logger = get_logger("rag_pipeline")
 
 
-def _build_groq_llm(max_tokens: int = 2048, timeout: float = 60.0) -> ChatGroq:
+def _build_groq_llm(max_tokens: int = 2048, timeout: float = 30.0) -> ChatGroq:
     settings = get_settings()
     if not settings.GROQ_API_KEY:
         raise RuntimeError("GROQ_API_KEY is not configured in backend/.env")
@@ -42,7 +42,7 @@ def _build_groq_llm(max_tokens: int = 2048, timeout: float = 60.0) -> ChatGroq:
 _GREETING_WORDS = {
     "hi", "hii", "hello", "hey", "hola", "namaste", "yo", "sup",
     "good morning", "good afternoon", "good evening", "thanks",
-    "thank you", "ok", "okay", "yes", "no", "test", "testing", "help",
+    "thank you", "ok", "okay", "test", "testing", "help",
 }
 _CONVERSATIONAL_REPLIES: dict[str, str] = {
     "hi": "Hi! How can I help you with your documents today?",
@@ -68,6 +68,9 @@ _CONVERSATIONAL_REPLIES: dict[str, str] = {
     "goodbye": "Goodbye! Feel free to come back anytime.",
     "who are you": "I'm SmartDoc, your document assistant. Upload PDFs and ask questions to get cited answers.",
     "what can you do": "I can read your uploaded PDFs—including text, tables, and images—and answer questions with page citations.",
+    "test": "I'm online and ready! Upload a PDF or ask a question about your documents.",
+    "testing": "I'm online and ready! Upload a PDF or ask a question about your documents.",
+    "help": "Upload a PDF (up to 4.5 MB) and ask any question about its text, tables, or images—I'll reply with page citations.",
 }
 _PLACEHOLDER_TITLES = {"New conversation", "PDF Multimodal Session", "New PDF Conversation", ""}
 
@@ -97,14 +100,6 @@ def _derive_session_title(question: str) -> str:
     if not cleaned or _is_generic_or_greeting(cleaned):
         return "New conversation"
     return cleaned if len(cleaned) <= 60 else f"{cleaned[:57].rstrip()}..."
-
-
-def _clean_generated_title(raw: str) -> str:
-    title = raw.strip().strip("\"'`*_#")
-    title = re.sub(r"\s+", " ", title).strip(" .:-")
-    if not title:
-        return ""
-    return title if len(title) <= 60 else f"{title[:57].rstrip()}..."
 
 
 async def _ensure_session(
@@ -138,12 +133,12 @@ async def _ensure_session(
     return new_id
 
 
-async def _maybe_generate_llm_title(
+async def _maybe_set_session_title(
     session_id: str,
     user_id: str,
     updated_at: datetime,
 ) -> None:
-    """Generate a concise ChatGPT-style conversation title via LLM once substantive context exists."""
+    """Set a concise conversation title immediately without adding an extra LLM call."""
     db = mongo_manager.db
     session = await db["chat_sessions"].find_one({"_id": session_id, "user_id": user_id})
     if not session:
@@ -172,33 +167,7 @@ async def _maybe_generate_llm_title(
     if not substantive_user_msgs:
         return
 
-    convo_lines = [
-        f"{m['role'].capitalize()}: {str(m.get('content', ''))[:400]}"
-        for m in msgs[-4:]
-    ]
-    fallback = _derive_session_title(substantive_user_msgs[0])
-    new_title = fallback
-
-    try:
-        llm = _build_groq_llm(max_tokens=24, timeout=10.0)
-        res = await llm.ainvoke(
-            [
-                SystemMessage(
-                    content=(
-                        "Generate a concise, professional 3 to 6 word title summarizing the main topic "
-                        "of this conversation. Output ONLY the title text without quotes, markdown, or trailing punctuation."
-                    )
-                ),
-                HumanMessage(content="\n".join(convo_lines)),
-            ]
-        )
-        raw_title = res.content if isinstance(res.content, str) else str(res.content)
-        cleaned = _clean_generated_title(raw_title)
-        if cleaned and not _is_generic_or_greeting(cleaned):
-            new_title = cleaned
-    except Exception as exc:
-        logger.debug("LLM title generation fallback for session=%s: %s", session_id, exc)
-
+    new_title = _derive_session_title(substantive_user_msgs[0])
     await db["chat_sessions"].update_one(
         {"_id": session_id, "user_id": user_id},
         {"$set": {"title": new_title, "title_generated": True, "updated_at": updated_at}},
@@ -227,8 +196,31 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
         req.workspace_id,
         user_id,
         req.session_id,
-        req.response_language,
+        "auto",
     )
+
+    # Fetch recent conversation history before inserting the current turn so
+    # follow-up questions have multi-turn context.
+    history_docs = await (
+        db["chat_messages"]
+        .find({"session_id": session_id, "user_id": user_id})
+        .sort("created_at", -1)
+        .limit(6)
+        .to_list(length=6)
+    )
+    history_docs.reverse()
+    history_messages: list[AIMessage | HumanMessage] = []
+    for msg in history_docs:
+        content = str(msg.get("content", "")).strip()
+        if not content:
+            continue
+        if len(content) > 1500:
+            content = content[:1500].rstrip() + "..."
+        if msg.get("role") == "user":
+            history_messages.append(HumanMessage(content=content))
+        elif msg.get("role") == "assistant":
+            history_messages.append(AIMessage(content=content))
+
     now = datetime.now(timezone.utc)
     user_msg_id = f"msg_{uuid.uuid4().hex[:16]}"
 
@@ -245,7 +237,6 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
         "latency_ms": None,
         "created_at": now,
     }
-    await db["chat_messages"].insert_one(user_doc)
 
     # Fast-path for simple greetings & basic conversational messages (no RAG/embeddings)
     instant_reply = _match_simple_greeting(req.question)
@@ -266,7 +257,7 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
             "latency_ms": latency_ms,
             "created_at": asst_now,
         }
-        await db["chat_messages"].insert_one(asst_doc)
+        await db["chat_messages"].insert_many([user_doc, asst_doc])
         await db["chat_sessions"].update_one(
             {"_id": session_id},
             {"$set": {"updated_at": asst_now}},
@@ -300,21 +291,24 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
     # Filter before top-k so expired, deleted and uncommitted vectors cannot
     # displace usable evidence. The namespace alone is insufficient during indexing.
     owner = {"workspace_id": req.workspace_id, "user_id": user_id}
-    projection = {"status": 1, "searchable": 1, "embedded": 1, "published_page": 1}
+    projection = {"title": 1, "status": 1, "searchable": 1, "embedded": 1, "published_page": 1}
     sources = await db.sources.find({**owner, **unexpired()}, projection).to_list(None)
     ready = [s["_id"] for s in sources if s["status"] == "indexed"]
     partial = {s["_id"]: s for s in sources if s["status"] == "processing" and is_searchable(s)}
     filters = [{"source_id": {"$in": ready[i:i+1000]}} for i in range(0, len(ready), 1000)]
     filters.extend({"$and": [{"source_id": {"$eq": sid}}, {"chunk_index": {"$lt": doc["embedded"]}}]}
                    for sid, doc in partial.items())
+    MIN_SIMILARITY_SCORE = 0.25
     matches = []
     if filters:
         query_vec = await embedding_service.embed_query(req.question)
-        matches = await pinecone_manager.query_vectors(
-            namespace=namespace, query_vector=query_vec, top_k=req.top_k,
+        query_top_k = min(30, max(req.top_k * 2, req.top_k + req.max_images))
+        raw_matches = await pinecone_manager.query_vectors(
+            namespace=namespace, query_vector=query_vec, top_k=query_top_k,
             metadata_filter=filters[0] if len(filters) == 1 else {"$or": filters},
         )
-    logger.info("Pinecone returned %d matches", len(matches))
+        matches = [m for m in raw_matches if float(m.get("score", 0.0)) >= MIN_SIMILARITY_SCORE]
+    logger.info("Pinecone returned %d matches (after score threshold %.2f)", len(matches), MIN_SIMILARITY_SCORE)
 
     # 2. Hydrate raw evidence from MongoDB Atlas
     parent_ids = [str(m.get("parent_id", "")) for m in matches if m.get("parent_id")]
@@ -340,6 +334,8 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
     images_in_context = 0
 
     for match in matches:
+        if len(retrieved_chunks) >= req.top_k:
+            break
         parent_id = str(match.get("parent_id", ""))
         raw = raw_by_parent.get(parent_id)
         if not raw or raw["source_id"] != match.get("source_id"):
@@ -405,18 +401,14 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
             "Please upload a PDF or rephrase your question."
         )
     else:
-        lang_instruction = (
-            "Answer in English by default, or naturally in the language the user writes in (such as Hindi or Gujarati)."
-            if req.response_language in ("auto", "en", "")
-            else f"Respond in {req.response_language}."
-        )
         system_prompt = (
             "You are SmartDoc, an expert multimodal document intelligence assistant. "
             "Answer the user's question strictly using the retrieved PDF evidence below "
             "(which includes text paragraphs, Markdown tables, and visual descriptions of extracted charts/images). "
+            "Use prior conversation history only to understand follow-up references, not as a source of unsupported facts. "
             "Cite supporting evidence inline using [1], [2], etc. matching the evidence numbers. "
             "If the evidence does not contain the answer, state that clearly without fabricating facts. "
-            f"{lang_instruction}"
+            "Answer in English by default, or naturally in the language the user writes in."
         )
         if partial:
             system_prompt += (" Some PDFs are still indexing. Only use retrieved evidence. "
@@ -430,12 +422,15 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
         llm = _build_groq_llm()
         logger.info("Generating answer via Groq model=%s", settings.GROQ_MODEL)
         response = await llm.ainvoke(
-            [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
+            [SystemMessage(content=system_prompt), *history_messages, HumanMessage(content=user_prompt)]
         )
         answer_text = response.content.strip() if isinstance(response.content, str) else str(response.content)
 
     if partial:
-        coverage = ", ".join(f"page {s['published_page']}" for s in partial.values())
+        coverage = ", ".join(
+            f"{s.get('title', 'PDF')} (page {s.get('published_page', 0)})"
+            for s in partial.values()
+        )
         answer_text = f"**Partial search** · Indexing continues. Searchable up to {coverage}.\n\n" + answer_text
     latency_ms = int((time.perf_counter() - start_total) * 1000)
     logger.info("RAG query complete | session=%s | latency_ms=%d", session_id, latency_ms)
@@ -456,7 +451,7 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
         "latency_ms": latency_ms,
         "created_at": asst_now,
     }
-    await db["chat_messages"].insert_one(asst_doc)
+    await db["chat_messages"].insert_many([user_doc, asst_doc])
     # An answer may finish after the expiry task has already removed the source.
     if retrieved_chunks:
         referenced = {chunk.source_id for chunk in retrieved_chunks}
@@ -466,17 +461,38 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
         })
         missing = referenced.difference(active)
         if missing:
+            expired_indices = {
+                citation.index for citation in citations if citation.source_id in missing
+            }
+            if expired_indices:
+                def _remap_cite(match: re.Match[str]) -> str:
+                    num = int(match.group(1))
+                    if num in expired_indices:
+                        return "[source expired]"
+                    shift = sum(1 for idx in expired_indices if idx < num)
+                    return f"[{num - shift}]" if shift else match.group(0)
+
+                answer_text = re.sub(r"\[(\d+)\]", _remap_cite, answer_text)
             expired = {"source_id": {"$in": list(missing)}}
-            await db.chat_messages.update_one(
-                {"_id": asst_msg_id}, {"$pull": {"retrieved_chunks": expired, "citations": expired}},
-            )
             retrieved_chunks = [chunk for chunk in retrieved_chunks if chunk.source_id not in missing]
             citations = [citation for citation in citations if citation.source_id not in missing]
+            for new_idx, citation in enumerate(citations, start=1):
+                citation.index = new_idx
+            await db.chat_messages.update_one(
+                {"_id": asst_msg_id},
+                {
+                    "$set": {
+                        "content": answer_text,
+                        "retrieved_chunks": [c.model_dump() for c in retrieved_chunks],
+                        "citations": [c.model_dump() for c in citations],
+                    },
+                },
+            )
     await db["chat_sessions"].update_one(
         {"_id": session_id},
         {"$set": {"updated_at": asst_now}},
     )
-    await _maybe_generate_llm_title(session_id=session_id, user_id=user_id, updated_at=asst_now)
+    await _maybe_set_session_title(session_id=session_id, user_id=user_id, updated_at=asst_now)
 
     user_out = ChatMessageOut(
         id=user_msg_id,
