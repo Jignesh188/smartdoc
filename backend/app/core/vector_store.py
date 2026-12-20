@@ -152,24 +152,6 @@ class PineconeManager:
             )
         return matches
 
-    async def delete_by_ids(self, namespace: str, vector_ids: list[str], batch_size: int = 1000) -> int:
-        """Delete vectors by ID in batches (supported on both Pinecone Serverless and Pod indexes)."""
-        if not vector_ids:
-            return 0
-        settings = get_settings()
-        pc = self._get_client()
-        existing = await asyncio.to_thread(lambda: [idx.name for idx in pc.list_indexes()])
-        if settings.PINECONE_INDEX_NAME not in existing:
-            return 0
-        index = pc.Index(settings.PINECONE_INDEX_NAME)
-        deleted = 0
-        for i in range(0, len(vector_ids), batch_size):
-            batch = vector_ids[i : i + batch_size]
-            await asyncio.to_thread(index.delete, ids=batch, namespace=namespace)
-            deleted += len(batch)
-        logger.info("Deleted Pinecone vectors namespace=%s count=%d", namespace, deleted)
-        return deleted
-
     async def delete_by_source(self, namespace: str, source_id: str) -> None:
         """Delete all vectors belonging to a specific source_id (fallback for pod indexes)."""
         settings = get_settings()
@@ -199,7 +181,7 @@ class PineconeManager:
             await asyncio.to_thread(index.delete, delete_all=True, namespace=namespace)
             logger.info("Deleted Pinecone namespace=%s", namespace)
         except Exception as exc:
-            logger.warning("Pinecone namespace delete warning namespace=%s: %s", namespace, exc)
+            logger.warning("Pinecone namespace delete warning namespace=%s: %s", namespace, type(exc).__name__)
 
     def is_configured(self) -> bool:
         return bool(get_settings().PINECONE_API_KEY)

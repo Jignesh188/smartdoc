@@ -206,9 +206,11 @@ async def sweep():
     await drain(db.pdf_cleanup.find({"due": {"$lte": now()}}, {"_id": 1}).sort("due", 1), cleanup)
 
 
-async def detach_workspace_pdfs(user_id, workspace_id=None):
+async def delete_workspace_data(user_id, *, workspace_id=None, delete_account=False):
     """Delete workspace(s) and queue their private objects atomically with respect to reserve()."""
     db = mongo_manager.db
+    if bool(workspace_id) == delete_account:
+        raise ValueError("Specify one workspace or an explicit account deletion.")
     owner = {"user_id": user_id}
     workspaces = {"user_id": user_id}
     if workspace_id:
@@ -219,9 +221,15 @@ async def detach_workspace_pdfs(user_id, workspace_id=None):
         await db.workspaces.delete_many(workspaces, session=session)
         async for source in db.sources.find(owner, session=session):
             await schedule_cleanup(source, session)
-        await db.sources.delete_many(owner, session=session)
-        await db.pdf_stage.delete_many(owner, session=session)
-        await db.pdf_figures.delete_many(owner, session=session)
-        await db.pdf_retries.delete_many(owner, session=session)
+        # Commit the deletion and durable provider cleanup receipts together.
+        for collection in (
+            db.sources, db.pdf_stage, db.pdf_figures, db.pdf_retries, db.pdf_parts,
+            db.pdf_images, db.document_chunks, db.raw_evidence, db.ingestion_jobs,
+            db.chat_sessions, db.chat_messages,
+        ):
+            await collection.delete_many(owner, session=session)
+        if delete_account:
+            await db.auth_sessions.delete_many(owner, session=session)
+            await db.users.delete_one({"_id": user_id}, session=session)
 
     await transaction(detach)

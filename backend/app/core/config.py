@@ -3,7 +3,8 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+from typing import List, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,9 +31,9 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # JWT Authentication
-    JWT_SECRET_KEY: str = "smartdoc-dev-secret-change-in-production"
-    JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 1440
+    JWT_SECRET_KEY: str = Field(repr=False)
+    JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"
+    JWT_EXPIRE_MINUTES: int = Field(default=1440, gt=0)
 
     CRON_SECRET: str = Field(default="", repr=False)
 
@@ -42,25 +43,25 @@ class Settings(BaseSettings):
     LOG_DIR: str = str(_RUNTIME_BASE / "logs")
 
     # Groq Reasoning Model
-    GROQ_API_KEY: str = ""
+    GROQ_API_KEY: str = Field(default="", repr=False)
     GROQ_MODEL: str = "openai/gpt-oss-20b"
 
     # NVIDIA NIM Embeddings
-    NVIDIA_API_KEY: str = ""
+    NVIDIA_API_KEY: str = Field(default="", repr=False)
     NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
     NVIDIA_EMBED_MODEL: str = "nvidia/nemotron-3.5-embed-8b"
 
     # OpenRouter Vision Model
-    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = Field(default="", repr=False)
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     OPENROUTER_VISION_MODEL: str = "nvidia/nemotron-3.5-super-vl:free"
 
     # MongoDB Atlas
-    MONGODB_URI: str = "mongodb://localhost:27017"
+    MONGODB_URI: str = Field(default="mongodb://localhost:27017", repr=False)
     MONGODB_DB_NAME: str = "smartdoc"
 
     # Pinecone
-    PINECONE_API_KEY: str = ""
+    PINECONE_API_KEY: str = Field(default="", repr=False)
     PINECONE_INDEX_NAME: str = "smartdoc-multimodal"
     PINECONE_CLOUD: str = "aws"
     PINECONE_REGION: str = "us-east-1"
@@ -79,17 +80,24 @@ class Settings(BaseSettings):
     CACHE_TTL_SECONDS: int = 600
 
     @model_validator(mode="after")
-    def _validate_production_secrets(self) -> "Settings":
-        weak_secrets = {
-            "smartdoc-dev-secret-change-in-production",
-            "change_this_to_a_strong_random_secret_in_production",
-            "",
-        }
-        if self.is_production and (
-            self.JWT_SECRET_KEY.strip() in weak_secrets or len(self.JWT_SECRET_KEY.strip()) < 32
-        ):
-            raise ValueError("JWT_SECRET_KEY must be a strong secret (>=32 chars) in production.")
+    def _validate_security_settings(self) -> "Settings":
+        key = self.JWT_SECRET_KEY.strip()
+        if len(key) < 32 or key.lower().startswith(("smartdoc-dev-", "change_this", "change_me")):
+            raise ValueError("Configure JWT_SECRET_KEY with a random secret of at least 32 characters.")
+        if self.is_production and self.LOG_LEVEL.upper() in {"DEBUG", "NOTSET"}:
+            self.LOG_LEVEL = "INFO"
+        for origin in self.cors_origins_list:
+            parts = urlsplit(origin)
+            if (parts.scheme not in {"http", "https"} or not parts.hostname or "*" in origin
+                    or parts.username is not None or origin != f"{parts.scheme}://{parts.netloc}"
+                    or any(c.isspace() for c in origin) or "\\" in origin):
+                raise ValueError("CORS_ORIGINS requires exact HTTP or HTTPS origins.")
+            _ = parts.port  # Validate explicit port numbers.
         return self
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.is_production or bool(os.getenv("VERCEL"))
 
     @property
     def is_production(self) -> bool:
@@ -97,7 +105,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
-        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        return [origin.strip().rstrip("/") for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
 
 
 @lru_cache(maxsize=1)

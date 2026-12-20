@@ -6,16 +6,11 @@ export interface UserProfile {
   created_at: string;
 }
 
-export interface AuthResponse {
-  user: UserProfile;
-}
-
 export interface WorkspaceItem {
   id: string;
   user_id: string;
   name: string;
   description: string;
-  pinecone_namespace: string;
   source_count: number;
 }
 
@@ -111,7 +106,6 @@ export interface ChatTurn {
   model_used?: string | null;
   latency_ms?: number | null;
   isLoading?: boolean;
-  isStreaming?: boolean;
 }
 
 export interface ChatSessionItem {

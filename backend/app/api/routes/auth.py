@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import get_settings
-from app.services.pdf_storage import detach_workspace_pdfs
+from app.services.pdf_storage import delete_workspace_data
 from app.core.database import mongo_manager
 from app.core.logger import get_logger
 from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
@@ -46,6 +46,7 @@ def _to_user_out(doc: dict[str, Any]) -> UserOut:
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 async def register(payload: RegisterRequest, request: Request, response: Response) -> AuthResponse:
     await rate_limit_ip(request, "auth_register", max_requests=10, window_seconds=60)
+    await enforce_rate_limit("auth_register_acct", payload.email, max_requests=10)
     db = mongo_manager.db
     now = datetime.now(timezone.utc)
     user_id = f"usr_{uuid.uuid4().hex[:16]}"
@@ -155,7 +156,7 @@ async def logout(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, str]:
     jti = str(current_user.get("_auth_jti", ""))
-    await revoke_auth_session(jti)
+    await revoke_auth_session(jti, current_user["_id"])
     clear_auth_cookie(response)
     logger.info("User signed out user_id=%s", current_user["_id"])
     return {"status": "logged_out"}
@@ -176,7 +177,10 @@ async def delete_my_account(
     user_id = current_user["_id"]
     settings = get_settings()
 
-    workspaces = await db[Collections.WORKSPACES].find({"user_id": user_id}).to_list(length=200)
+    workspaces = await db[Collections.WORKSPACES].find(
+        {"user_id": user_id}, {"pinecone_namespace": 1}
+    ).to_list(length=None)
+    await delete_workspace_data(user_id, delete_account=True)
     for ws in workspaces:
         ns = ws.get("pinecone_namespace")
         if ns:
@@ -187,17 +191,6 @@ async def delete_my_account(
             if ws_dir.exists():
                 shutil.rmtree(ws_dir, ignore_errors=True)
 
-    await db[Collections.CHAT_MESSAGES].delete_many({"user_id": user_id})
-    await db[Collections.CHAT_SESSIONS].delete_many({"user_id": user_id})
-    await db[Collections.INGESTION_JOBS].delete_many({"user_id": user_id})
-    await db[Collections.RAW_EVIDENCE].delete_many({"user_id": user_id})
-    await db[Collections.DOCUMENT_CHUNKS].delete_many({"user_id": user_id})
-    await detach_workspace_pdfs(user_id)
-    await db.pdf_parts.delete_many({"user_id": user_id})
-    await db.pdf_images.delete_many({"user_id": user_id})
-    await db[Collections.AUTH_SESSIONS].delete_many({"user_id": user_id})
-    await db[Collections.USERS].delete_one({"_id": user_id})
-
-    logger.info("Deleted user account and all associated data user_id=%s", user_id)
+    logger.info("Deleted account and queued provider cleanup user_id=%s", user_id)
     clear_auth_cookie(response)
     return {"status": "deleted", "user_id": user_id}

@@ -14,8 +14,17 @@ _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 # Authentication
 # ==========================================
 
-class PasswordInput(BaseModel):
+class Credentials(BaseModel):
+    email: str = Field(..., min_length=5, max_length=160)
     password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not _EMAIL_RE.match(cleaned):
+            raise ValueError("Please enter a valid email address.")
+        return cleaned
 
     @field_validator("password")
     @classmethod
@@ -25,9 +34,10 @@ class PasswordInput(BaseModel):
         return value
 
 
-class RegisterRequest(PasswordInput):
+class RegisterRequest(Credentials):
+    # Empty on normal registrations. Reject automated form fillers.
+    website: str = Field(default="", max_length=0)
     full_name: str = Field(..., min_length=2, max_length=80)
-    email: str = Field(..., min_length=5, max_length=160)
     password: str = Field(..., min_length=8, max_length=128)
 
     @field_validator("full_name")
@@ -36,14 +46,6 @@ class RegisterRequest(PasswordInput):
         cleaned = v.strip()
         if len(cleaned) < 2:
             raise ValueError("Full name must be at least 2 characters.")
-        return cleaned
-
-    @field_validator("email")
-    @classmethod
-    def validate_email(cls, v: str) -> str:
-        cleaned = v.strip().lower()
-        if not _EMAIL_RE.match(cleaned):
-            raise ValueError("Please enter a valid email address.")
         return cleaned
 
     @field_validator("password")
@@ -58,16 +60,8 @@ class RegisterRequest(PasswordInput):
         return v
 
 
-class LoginRequest(PasswordInput):
-    email: str = Field(..., min_length=5, max_length=160)
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, v: str) -> str:
-        cleaned = v.strip().lower()
-        if not _EMAIL_RE.match(cleaned):
-            raise ValueError("Please enter a valid email address.")
-        return cleaned
+class LoginRequest(Credentials):
+    pass
 
 
 class UserOut(BaseModel):
@@ -90,13 +84,19 @@ class WorkspaceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
 
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Workspace name cannot be empty.")
+        return value.strip()
+
 
 class WorkspaceOut(BaseModel):
     id: str
     user_id: str
     name: str
     description: str
-    pinecone_namespace: str
     source_count: int = 0
     created_at: datetime
     updated_at: datetime
@@ -121,7 +121,6 @@ class SourceOut(BaseModel):
     searchable: bool = False
     published_page: int = 0
     retry_at: Optional[datetime] = None
-    content_hash: str
     detected_language: str = "en"
     status: Literal["uploading", "pending", "processing", "indexed", "failed"]
     stage: str | None = None
@@ -135,6 +134,45 @@ class SourceOut(BaseModel):
     image_chunk_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class UploadOut(BaseModel):
+    source: SourceOut
+    duplicate: bool
+
+
+class SourceOverviewOut(BaseModel):
+    sources: list[SourceOut]
+    more: bool
+    version: str
+    used_bytes: int
+    limit_bytes: int
+
+
+class EvidenceBase(BaseModel):
+    parent_id: str
+    source_id: str
+    source_title: str
+    page_number: int | None
+    chunk_index: int
+    image_url: str | None
+
+
+class PageEvidenceOut(EvidenceBase):
+    kind: Literal["text", "table", "image"]
+    raw_content: str
+    language: str
+    extracted_links: list[str]
+
+
+class GalleryImageOut(EvidenceBase):
+    caption: str
+
+
+class GalleryGroupOut(BaseModel):
+    source_id: str
+    source_title: str
+    images: list[GalleryImageOut]
 
 
 class IngestionJobOut(BaseModel):
@@ -191,9 +229,9 @@ class CitationOut(BaseModel):
 
 
 class ChatSessionCreate(BaseModel):
-    workspace_id: str
-    title: str = Field(default="New PDF Conversation", max_length=150)
-    response_language: str = Field(default="auto", max_length=32)
+    workspace_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(default="New PDF Conversation", min_length=1, max_length=150, pattern=r"\S")
+    response_language: str = Field(default="auto", min_length=1, max_length=32, pattern=r"\S")
 
 
 class ChatSessionUpdate(BaseModel):
@@ -219,11 +257,18 @@ class ChatSessionOut(BaseModel):
 
 
 class ChatQueryRequest(BaseModel):
-    workspace_id: str
-    session_id: Optional[str] = None
+    workspace_id: str = Field(min_length=1, max_length=64)
+    session_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     question: str = Field(..., min_length=1, max_length=4000)
     top_k: int = Field(default=6, ge=1, le=20)
     max_images: int = Field(default=3, ge=0, le=6)
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Question cannot be empty.")
+        return value
 
 
 class ChatMessageOut(BaseModel):

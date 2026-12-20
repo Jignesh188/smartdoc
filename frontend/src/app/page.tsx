@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { getApiUrl } from "@/lib/auth";
+import { PolicyLinks } from "./PolicyLinks";
 
 export default function LandingPage() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -249,6 +250,7 @@ export default function LandingPage() {
           </Link>
 
           <div className="flex flex-wrap gap-4">
+            <PolicyLinks />
             <Link
               href="#pipeline"
               className="no-underline uppercase tracking-[0.08em] transition-colors"

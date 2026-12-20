@@ -18,6 +18,10 @@
     "remark-gfm": "^4.0.1",
     "workflow": "^5.13.0"
   },
+  "overrides": {
+    "postcss@8.4.31": "8.5.34",
+    "@vercel/cli-config": { "zod": "4.6.7" }
+  },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.0",
     "@types/node": "^22.0.0",

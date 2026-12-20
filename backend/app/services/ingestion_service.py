@@ -201,7 +201,13 @@ async def prepare(source, offset):
     if source.get("retry_offset") == offset:
         saved = await mongo_manager.db.pdf_retries.find_one({"_id": source["_id"], "hash": fingerprint})
         if saved:
-            return batch, [array("f", v).tolist() for v in saved["vectors"]], fingerprint
+            # A rejected passage has no vector. Restore its position on retry.
+            skipped = set(saved.get("skipped", []))
+            if len(saved["vectors"]) + len(skipped) == len(texts):
+                for chunk in batch:
+                    if chunk.chunk_index in skipped:
+                        chunk.text_for_embedding = ""
+                return batch, [array("f", v).tolist() for v in saved["vectors"]], fingerprint, list(skipped)
     unique = list(dict.fromkeys(texts))
     size = min(32, max(1, get_settings().EMBEDDING_BATCH_SIZE))
     if source.get("attempts", 0) > 1:
@@ -217,19 +223,17 @@ async def prepare(source, offset):
         raise RuntimeError("Incomplete embedding batch")
     lookup = dict(zip(unique, values))
     kept_vectors: list[list[float]] = []
-    skipped = 0
+    skipped = []
     for chunk in batch:
         if not chunk.text_for_embedding:
             continue
         vec = lookup[chunk.text_for_embedding]
         if vec is None:
             chunk.text_for_embedding = ""
-            skipped += 1
+            skipped.append(chunk.chunk_index)
         else:
             kept_vectors.append(vec)
-    if skipped:
-        source["_skipped_safety_chunks"] = source.get("_skipped_safety_chunks", 0) + skipped
-    return batch, kept_vectors, fingerprint
+    return batch, kept_vectors, fingerprint, skipped
 
 
 async def write_batch(source, batch, vectors):
@@ -285,7 +289,7 @@ async def write_batch(source, batch, vectors):
 
 
 async def publish_batch(source, prepared):
-    batch, vectors, fingerprint = prepared
+    batch, vectors, fingerprint, skipped = prepared
     offset = source.get("embedded", 0)
     end = offset + len(batch)
     try:
@@ -297,7 +301,7 @@ async def publish_batch(source, prepared):
         await mongo_manager.db.pdf_retries.replace_one({"_id": source["_id"]}, {
             "user_id": source["user_id"], "workspace_id": source["workspace_id"],
             "source_id": source["_id"], "delete_at": source["delete_at"], "hash": fingerprint,
-            "vectors": [array("f", vector).tobytes() for vector in vectors],
+            "skipped": skipped, "vectors": [array("f", vector).tobytes() for vector in vectors],
         }, upsert=True)
         await checkpoint_retry(source, offset)
         raise
@@ -307,7 +311,7 @@ async def publish_batch(source, prepared):
     warnings = set(source.get("warnings", []))
     if any(c.image_hash and not c.text_for_embedding for c in batch):
         warnings.add("Some figures have no description. Only extracted text and available captions are searchable.")
-    if source.pop("_skipped_safety_chunks", 0):
+    if skipped:
         warnings.add("Some chunks were skipped because they were rejected by the embedding safety filter.")
     fields = {**counts, "embedded": end, "chunk_count": sum(counts.values()),
               "searchable": bool(source.get("searchable") or written), "retry_offset": None,

@@ -23,7 +23,8 @@ async function checkpoint(id: string, operation: "advance" | "expiry") {
 
 export async function indexPdf(id: string) {
   "use workflow";
-  while (true) {
+  const deadline = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  while (Date.now() < deadline) {
     const result = await checkpoint(id, "advance");
     if (result.done) return;
     if (result.wait) {
@@ -36,7 +37,9 @@ export async function indexPdf(id: string) {
 export async function expirePdf(id: string) {
   "use workflow";
   await sleep("30m");
-  while (true) {
+  // Daily maintenance handles outstanding receipts after the retry window.
+  const deadline = Date.now() + 8 * 24 * 60 * 60 * 1000;
+  while (Date.now() < deadline) {
     const { wait, recover } = await checkpoint(id, "expiry");
     if (recover) {
       const retry = await checkpoint(id, "advance");

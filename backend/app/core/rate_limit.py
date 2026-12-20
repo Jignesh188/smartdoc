@@ -35,7 +35,7 @@ async def enforce_rate_limit(
     """
     now = datetime.now(timezone.utc)
     bucket = int(now.timestamp() // window_seconds)
-    digest = hashlib.sha256(identifier.encode()).hexdigest() if scope.startswith("auth_") else identifier
+    digest = hashlib.sha256(identifier.encode()).hexdigest() if scope.startswith("auth_") or scope.endswith("_ip") else identifier
     key = f"{scope}:{digest}:{bucket}"
     expires_at = now + timedelta(seconds=window_seconds + 5)
 
@@ -50,7 +50,9 @@ async def enforce_rate_limit(
             upsert=True,
             return_document=ReturnDocument.AFTER,
         )
-        if doc and int(doc.get("count", 0)) > max_requests:
+        if not doc or "count" not in doc:
+            raise RuntimeError("Missing rate limit counter")
+        if int(doc["count"]) > max_requests:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many requests. Please wait a moment and try again.",
@@ -61,7 +63,7 @@ async def enforce_rate_limit(
     except Exception:
         if scope.startswith("auth_"):
             raise HTTPException(503, "Sign-in protection unavailable. Please retry.") from None
-        return ""
+        raise HTTPException(503, "Request limits unavailable. Please retry.") from None
 
 
 async def rate_limit_ip(request: Request, scope: str, max_requests: int, window_seconds: int = 60) -> str:

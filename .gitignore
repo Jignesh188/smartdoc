@@ -42,3 +42,4 @@ pnpm-debug.log*
 next-env.d.ts
 
 PROJECT_AUDIT.md
+/AUDIT.md

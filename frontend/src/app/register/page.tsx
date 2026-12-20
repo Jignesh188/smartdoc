@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Circle, Eye, EyeOff, Layers } from "lucide-react";
 import { Brand, studio } from "../Brand";
+import { PolicyLinks } from "../PolicyLinks";
 import { getApiUrl, passwordTooLong } from "@/lib/auth";
 
 export default function RegisterPage() {
@@ -63,6 +64,7 @@ export default function RegisterPage() {
         credentials: "include",
         body: JSON.stringify({
           full_name: cleanName,
+          website: new FormData(e.currentTarget as HTMLFormElement).get("website"),
           email: cleanEmail,
           password,
         }),
@@ -111,6 +113,7 @@ export default function RegisterPage() {
       </aside>
       <main>
         <form onSubmit={handleSubmit}>
+          <input name="website" autoComplete="off" tabIndex={-1} aria-hidden="true" style={{ display: "none" }} />
           <div className="mobile">
             <Brand />
           </div>
@@ -194,6 +197,7 @@ export default function RegisterPage() {
           <button className="primary" disabled={loading}>
             {loading ? "Please wait…" : "Create account"}
           </button>
+          <PolicyLinks />
           <p className="center">
             Already have an account? <Link href="/login">Sign in</Link>
           </p>

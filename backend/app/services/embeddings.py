@@ -28,7 +28,6 @@ class NvidiaEmbeddingService:
 
     def __init__(self) -> None:
         self._client: AsyncOpenAI | None = None
-        self._dimension: int | None = None
 
     def _get_client(self) -> AsyncOpenAI:
         if self._client is None:
@@ -105,28 +104,22 @@ class NvidiaEmbeddingService:
                 encoding_format="float",
                 extra_body={"input_type": input_type, "truncate": "END"},
             )
-            vectors = ordered_vectors(response, len(texts))
-            if vectors and not self._dimension:
-                self._dimension = len(vectors[0])
-            return vectors
+            return ordered_vectors(response, len(texts))
         except Exception as exc:
             err_str = str(exc).lower()
             is_bad_request = "content safety" in err_str or "422" in err_str or "400" in err_str
             if not is_bad_request:
                 raise
-            logger.warning("Embedding request rejected (%s), retrying without extra_body", exc)
+            logger.warning("Embedding request rejected (%s), retrying without extra_body", type(exc).__name__)
             try:
                 response = await client.with_options(timeout=12.0, max_retries=0).embeddings.create(
                     model=settings.NVIDIA_EMBED_MODEL,
                     input=texts,
                     encoding_format="float",
                 )
-                vectors = ordered_vectors(response, len(texts))
-                if vectors and not self._dimension:
-                    self._dimension = len(vectors[0])
-                return vectors
+                return ordered_vectors(response, len(texts))
             except Exception as retry_exc:
-                logger.error("Embedding retry also failed: %s", retry_exc)
+                logger.error("Embedding retry also failed: %s", type(retry_exc).__name__)
                 raise RuntimeError(
                     "This question could not be processed by the embedding service."
                 ) from retry_exc

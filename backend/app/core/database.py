@@ -153,7 +153,7 @@ class MongoManager:
             await self._client.admin.command("ping")
             return True
         except Exception as exc:
-            logger.warning("MongoDB ping failed: %s", exc)
+            logger.warning("MongoDB ping failed: %s", type(exc).__name__)
             return False
 
     async def close(self) -> None:

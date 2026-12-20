@@ -3,7 +3,6 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -52,26 +51,39 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
-        if not request.url.path.startswith("/api/v1/auth/"):
-            return await request_validation_exception_handler(request, exc)
-        # FastAPI normally includes the invalid input, which may be a password
-        # or even the entire login request.
+        # Validation errors may include the entire request, including credentials.
         details = [
             {key: error[key] for key in ("loc", "type", "msg")}
             for error in exc.errors()
         ]
         return JSONResponse(status_code=422, content={"detail": details})
 
-    @app.exception_handler(Exception)
-    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-        if request.url.path.startswith("/api/v1/auth/"):
-            logger.error("Authentication request failed: %s", type(exc).__name__)
-        else:
-            logger.exception("Unhandled error on %s %s", request.method, request.url.path)
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "An unexpected error occurred. Please try again."},
-        )
+    @app.middleware("http")
+    async def handle_request_errors(request: Request, call_next):
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            site = request.headers.get("sec-fetch-site")
+            # A browser sets Fetch Metadata even when a service proxy rewrites Host.
+            if origin:
+                trusted = origin in settings.cors_origins_list or origin == str(request.base_url).rstrip("/")
+                if not trusted and (site != "same-origin" or origin == "null"):
+                    return JSONResponse(status_code=403, content={"detail": "Untrusted request origin."})
+            elif site and site != "same-origin":
+                return JSONResponse(status_code=403, content={"detail": "Missing request origin."})
+        # Catch failures before the ASGI server logs a raw provider traceback.
+        try:
+            response = await call_next(request)
+            if request.url.path.startswith("/api/v1/"):
+                response.headers["Cache-Control"] = "private, no-store"
+            return response
+        except Exception as exc:
+            route = request.scope.get("route")
+            logger.error("Request failed on %s %s (%s)", request.method,
+                         getattr(route, "path", "unknown"), type(exc).__name__)
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "An unexpected error occurred. Please try again."},
+            )
 
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(health.router, prefix="/api/v1")

@@ -11,10 +11,8 @@ from pymongo.errors import PyMongoError
 
 from app.core.config import get_settings
 from app.core.database import mongo_manager
-from app.core.logger import get_logger
 from app.models.collections import Collections
 
-logger = get_logger("security")
 AUTH_COOKIE_NAME = "smartdoc_token"
 
 
@@ -25,7 +23,7 @@ def set_auth_cookie(response: Response, token: str) -> None:
         key=AUTH_COOKIE_NAME,
         value=token,
         httponly=True,
-        secure=settings.is_production,
+        secure=settings.secure_cookies,
         samesite="lax",
         max_age=settings.JWT_EXPIRE_MINUTES * 60,
         path="/",
@@ -38,7 +36,7 @@ def clear_auth_cookie(response: Response) -> None:
     response.delete_cookie(
         key=AUTH_COOKIE_NAME,
         httponly=True,
-        secure=settings.is_production,
+        secure=settings.secure_cookies,
         samesite="lax",
         path="/",
     )
@@ -95,13 +93,13 @@ async def create_auth_session(user_id: str, email: str) -> str:
     return create_access_token(user_id=user_id, email=email, jti=jti)
 
 
-async def revoke_auth_session(jti: str) -> None:
+async def revoke_auth_session(jti: str, user_id: str) -> None:
     """Revoke a server-side auth session immediately on logout."""
     if not jti:
         return
     db = mongo_manager.db
     await db[Collections.AUTH_SESSIONS].update_one(
-        {"_id": jti},
+        {"_id": jti, "user_id": user_id},
         {"$set": {"revoked": True, "revoked_at": datetime.now(timezone.utc)}},
     )
 

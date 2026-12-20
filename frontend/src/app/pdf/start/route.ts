@@ -13,8 +13,14 @@ async function schedule(flow: typeof indexPdf, id: string, key: string) {
 }
 
 export async function POST(req: Request) {
-  const cookie = req.headers.get("cookie");
-  if (!cookie || !cookie.includes("smartdoc_token="))
+  const origin = req.headers.get("origin");
+  const site = req.headers.get("sec-fetch-site");
+  if ((site && site !== "same-origin") || origin === "null" ||
+      (origin && !site && origin !== new URL(req.url).origin))
+    return Response.json({ detail: "Untrusted upload origin." }, { status: 403 });
+  // FastAPI verifies the signed session before accepting the PDF. Forward only that cookie.
+  const cookie = req.headers.get("cookie")?.match(/(?:^|;\s*)(smartdoc_token=[^;\s]+)/)?.[1];
+  if (!cookie)
     return Response.json({ detail: "Sign in first." }, { status: 401 });
   if (!process.env.CRON_SECRET) {
     return Response.json(
@@ -27,21 +33,31 @@ export async function POST(req: Request) {
     workspace_id: params.get("workspace_id") || "",
     filename: params.get("filename") || "",
   });
-  let data: ArrayBuffer;
+  const maxBytes = 4_500_000;
+  const tooLarge = () => Response.json({ detail: "Choose a PDF up to 4.5 MB." }, { status: 413 });
+  if (Number(req.headers.get("content-length")) > maxBytes) return tooLarge();
+  if (req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/pdf")
+    return Response.json({ detail: "Only PDF files are accepted." }, { status: 415 });
+  const reader = req.body?.getReader();
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  let size = 0;
   try {
-    data = await req.arrayBuffer();
+    while (reader) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        void reader.cancel().catch(() => {});
+        return tooLarge();
+      }
+      parts.push(new Uint8Array(value));
+    }
   } catch {
-    return Response.json(
-      { detail: "Could not read the uploaded PDF." },
-      { status: 400 },
-    );
+    return Response.json({ detail: "Could not read the uploaded PDF." }, { status: 400 });
+  } finally {
+    reader?.releaseLock();
   }
-  if (data.byteLength > 4_500_000) {
-    return Response.json(
-      { detail: "Choose a PDF up to 4.5 MB." },
-      { status: 413 },
-    );
-  }
+  const data = new Blob(parts, { type: "application/pdf" });
   let upstream: Response;
   try {
     upstream = await fetch(pdfBackend() + "/upload?" + query, {
@@ -52,6 +68,7 @@ export async function POST(req: Request) {
         ...protectionHeaders(),
       },
       body: data,
+      signal: AbortSignal.timeout(55000),
       redirect: "error",
     });
   } catch {

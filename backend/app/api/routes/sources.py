@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
+from fastapi import Path as PathParam
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from app.core.config import get_settings
+from app.api.routes import ResourceId
 from app.core.database import mongo_manager
-from app.core.rate_limit import enforce_rate_limit
+from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
 from app.core.security import get_current_user
-from app.models.schemas import IngestionJobOut, SourceOut
+from app.models.schemas import (
+    GalleryGroupOut, IngestionJobOut, PageEvidenceOut, SourceOut, SourceOverviewOut, UploadOut,
+)
 from app.services import pdf_storage as storage
 
 
@@ -34,7 +38,6 @@ def _to_source_out(doc: dict[str, Any]) -> SourceOut:
         searchable=doc.get("searchable", doc["status"] == "indexed"),
         published_page=doc.get("published_page", 0),
         retry_at=doc.get("retry_at"),
-        content_hash=doc["content_hash"],
         detected_language=doc.get("detected_language", "en"),
         status=doc["status"],
         stage=doc.get("stage"),
@@ -73,10 +76,11 @@ async def _verify_workspace_owner(workspace_id: str, user_id: str) -> dict[str, 
     return ws
 
 
-@router.post("/upload")
+@router.post("/upload", response_model=UploadOut)
 async def upload(request: Request, workspace_id: str = Query(min_length=1, max_length=64),
                  filename: str = Query(min_length=5, max_length=255), current_user=Depends(get_current_user)):
     uid = current_user["_id"]
+    await rate_limit_ip(request, "pdf_upload_ip", max_requests=120)
     await enforce_rate_limit("pdf_upload", uid, max_requests=20, window_seconds=60)
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/pdf":
         raise HTTPException(415, "Only PDF files are accepted.")
@@ -90,7 +94,7 @@ async def upload(request: Request, workspace_id: str = Query(min_length=1, max_l
 
 
 @router.get("/{source_id}/pages/{page}/preview")
-async def preview(source_id: str, page: int, current_user=Depends(get_current_user)):
+async def preview(source_id: ResourceId, page: int, current_user=Depends(get_current_user)):
     from app.services.ingestion_service import preview_page
     owner = {"user_id": current_user["_id"], "_id": source_id}
     source = await mongo_manager.db.sources.find_one({**owner, **storage.unexpired()})
@@ -111,14 +115,14 @@ def verify_internal(request: Request):
 
 
 @router.post("/internal/{source_id}/advance", dependencies=[Depends(verify_internal)])
-async def workflow_advance(source_id: str):
+async def workflow_advance(source_id: ResourceId):
     from app.services.ingestion_service import advance
     await mongo_manager.connect()
     return await advance(source_id)
 
 
 @router.post("/internal/{source_id}/expiry", dependencies=[Depends(verify_internal)])
-async def workflow_expiry(source_id: str):
+async def workflow_expiry(source_id: ResourceId):
     await mongo_manager.connect()
     wait = await storage.expire(source_id)
     if wait:
@@ -139,8 +143,8 @@ async def maintenance():
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
-@router.get("/overview")
-async def overview(workspace_id: str, offset: int = Query(default=0, ge=0),
+@router.get("/overview", response_model=SourceOverviewOut)
+async def overview(workspace_id: str = Query(min_length=1, max_length=64), offset: int = Query(default=0, ge=0),
                    version: str = Query(default="", max_length=120), current_user=Depends(get_current_user)):
     uid = current_user["_id"]
     await _verify_workspace_owner(workspace_id, uid)
@@ -164,7 +168,7 @@ async def overview(workspace_id: str, offset: int = Query(default=0, ge=0),
 
 @router.get("", response_model=list[SourceOut])
 async def list_sources(
-    workspace_id: str,
+    workspace_id: str = Query(min_length=1, max_length=64),
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     current_user: dict[str, Any] = Depends(get_current_user),
@@ -178,7 +182,7 @@ async def list_sources(
 
 @router.get("/{source_id}/jobs", response_model=list[IngestionJobOut])
 async def list_source_jobs(
-    source_id: str,
+    source_id: ResourceId,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[IngestionJobOut]:
     db = mongo_manager.db
@@ -188,19 +192,21 @@ async def list_source_jobs(
     if source.get("stage"):
         return [IngestionJobOut(
             id=source_id, source_id=source_id, workspace_id=source["workspace_id"],
-            stage=source["stage"], progress_percent=source["progress_percent"],
+            stage=source["stage"], progress_percent=source.get("progress_percent", 0),
             started_at=source["created_at"], completed_at=source.get("completed_at"),
             error_details=source.get("error_message"),
         )]
-    cursor = db["ingestion_jobs"].find({"source_id": source_id}).sort("started_at", -1)
+    cursor = db["ingestion_jobs"].find({"source_id": source_id, "user_id": current_user["_id"]}).sort("started_at", -1)
     docs = await cursor.to_list(length=20)
     return [_to_job_out(d) for d in docs]
 
 
-@router.get("/{source_id}/pages/{page_number}/evidence")
+@router.get("/{source_id}/pages/{page_number}/evidence", response_model=list[PageEvidenceOut])
 async def get_page_evidence(
-    source_id: str,
+    source_id: ResourceId,
     page_number: int,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=200),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     """Return all extracted text, table, and image elements for a specific PDF page in order."""
@@ -215,9 +221,9 @@ async def get_page_evidence(
         db["raw_evidence"]
         .find({"source_id": source_id, "user_id": current_user["_id"], "page_number": page_number,
                **storage.visible_rows(source)})
-        .sort("chunk_index", 1)
+        .sort("chunk_index", 1).skip(offset)
     )
-    docs = await cursor.to_list(length=None)
+    docs = await cursor.to_list(length=limit)
     return [
         {
             "parent_id": d["parent_id"],
@@ -235,7 +241,7 @@ async def get_page_evidence(
     ]
 
 
-@router.get("/images/gallery")
+@router.get("/images/gallery", response_model=list[GalleryGroupOut])
 async def get_extracted_images_gallery(
     workspace_id: str = Query(..., min_length=1, max_length=64),
     limit: int = Query(default=200, ge=1, le=500),
@@ -250,8 +256,10 @@ async def get_extracted_images_gallery(
         {
             "workspace_id": workspace_id,
             "user_id": current_user["_id"],
-            "$or": [{"status": "indexed"}, {"status": "processing", "searchable": True}],
-            **storage.unexpired(),
+            "$and": [
+                {"$or": [{"status": "indexed"}, {"status": "processing", "searchable": True}]},
+                storage.unexpired(),
+            ],
         },
         {"_id": 1, "status": 1, "embedded": 1},
     ).to_list(length=None)
@@ -274,7 +282,7 @@ async def get_extracted_images_gallery(
                 "$or": source_filters,
             }
         )
-        .sort([("source_title", 1), ("page_number", 1), ("chunk_index", 1)])
+        .sort([("source_title", 1), ("source_id", 1), ("page_number", 1), ("chunk_index", 1)])
         .skip(offset)
     )
     docs = await cursor.to_list(length=limit)
@@ -305,9 +313,9 @@ async def get_extracted_images_gallery(
 
 @router.get("/images/{workspace_id}/{source_id}/{filename}")
 async def serve_extracted_image(
-    workspace_id: str,
-    source_id: str,
-    filename: str,
+    workspace_id: ResourceId,
+    source_id: ResourceId,
+    filename: Annotated[str, PathParam(min_length=1, max_length=255)],
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Response:
     if (
@@ -354,7 +362,7 @@ async def serve_extracted_image(
 
 @router.delete("/{source_id}")
 async def delete_source(
-    source_id: str,
+    source_id: ResourceId,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     await storage.remove_source(source_id, current_user["_id"])

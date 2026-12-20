@@ -158,7 +158,26 @@ function AuthenticatedImage({
   return <img src={objectUrl} alt={alt} className={className} style={style} />;
 }
 
-function normalizeAiMarkdown(raw: string, maxCitationCount: number): string {
+async function loadChatPages<T extends { id: string }>(
+  path: string,
+  limit: number,
+  isCurrent: () => boolean,
+): Promise<T[] | null> {
+  const rows = new Map<string, T>();
+  const url = `${getApiUrl()}/api/v1/chat/${path}${path.includes("?") ? "&" : "?"}limit=${limit}`;
+  for (let offset = 0; isCurrent(); offset += limit) {
+    const res = await authFetch(`${url}&offset=${offset}`);
+    if (!res.ok) throw new Error("Could not load chat history.");
+    const page: T[] = await res.json();
+    const previousSize = rows.size;
+    for (const row of page) rows.set(row.id, row);
+    if (page.length < limit) return Array.from(rows.values());
+    if (rows.size === previousSize) throw new Error("Repeated chat page.");
+  }
+  return null;
+}
+
+function normalizeAiMarkdown(raw: string, citations: ReadonlyMap<number, RetrievedChunk>): string {
   if (!raw) return "";
   let text = raw
     // Normalize full-width citation brackets like 【1】 or 【1, 3】
@@ -181,10 +200,10 @@ function normalizeAiMarkdown(raw: string, maxCitationCount: number): string {
     .replace(/\*\*\s+([^\n*]+?)\s+\*\*/g, "**$1**")
     .replace(/__\s+([^\n_]+?)\s+__/g, "__$1__");
 
-  if (maxCitationCount > 0) {
+  if (citations.size > 0) {
     text = text.replace(/\[(\d+)\](?!\()/g, (match, numStr: string) => {
       const n = Number(numStr);
-      if (n >= 1 && n <= maxCitationCount) {
+      if (citations.has(n)) {
         return `[${n}](#cite-${n})`;
       }
       return match;
@@ -348,6 +367,7 @@ export default function WorkspacePage() {
 
   // Chat history (synced with MongoDB)
   const [chatSessions, setChatSessions] = useState<ChatSessionItem[]>([]);
+  const [historyFailed, setHistoryFailed] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [evidenceViewer, setEvidenceViewer] =
     useState<EvidenceViewerState | null>(null);
@@ -379,19 +399,19 @@ export default function WorkspacePage() {
     router.replace(confirmed ? "/login" : "/login?logout=unconfirmed");
   }, [router]);
 
+  const sessionListRequest = useRef(0);
   const fetchSessions = useCallback(async () => {
     if (!workspace) return;
+    const revision = ++sessionListRequest.current;
     try {
-      const res = await authFetch(
-        `${getApiUrl()}/api/v1/chat/sessions?workspace_id=${workspace.id}`,
+      const sessions = await loadChatPages<ChatSessionItem>(
+        `sessions?workspace_id=${workspace.id}`,
+        100,
+        () => revision === sessionListRequest.current,
       );
-      if (res.status === 401 || res.status === 403) return;
-      if (res.ok) {
-        const data: ChatSessionItem[] = await res.json();
-        setChatSessions(data);
-      }
+      if (sessions && revision === sessionListRequest.current) setChatSessions(sessions);
     } catch {
-      // Backend unreachable
+      // Preserve the previous list during a temporary outage.
     }
   }, [workspace]);
 
@@ -399,6 +419,8 @@ export default function WorkspacePage() {
     activeStreamIdRef.current = null;
     setActiveView("chat");
     sessionRequest.current++;
+    setHistoryFailed(false);
+    setAsking(false);
     setLoadingMessages(false);
     setTurns([]);
     setSessionId(null);
@@ -412,31 +434,19 @@ export default function WorkspacePage() {
     setSessionId(session.id);
     setIsSidebarOpen(false);
     const revision = ++sessionRequest.current;
+    setAsking(false);
+    setHistoryFailed(false);
+    setTurns([]);
     setLoadingMessages(true);
     try {
-      const res = await authFetch(
-        `${getApiUrl()}/api/v1/chat/sessions/${session.id}/messages`,
+      const messages = await loadChatPages<ChatMessageItem>(
+        `sessions/${session.id}/messages`,
+        200,
+        () => revision === sessionRequest.current,
       );
-      if (res.status === 401 || res.status === 403) return;
-      if (res.ok) {
-        const msgs: ChatMessageItem[] = await res.json();
-        if (revision !== sessionRequest.current) return;
-        setTurns(
-          msgs.map((m) => ({
-            id: m.id,
-            role: m.role,
-            content: m.content,
-            retrieved_chunks: m.retrieved_chunks,
-            citations: m.citations,
-            model_used: m.model_used,
-            latency_ms: m.latency_ms,
-            isLoading: false,
-            isStreaming: false,
-          })),
-        );
-      }
+      if (messages && revision === sessionRequest.current) setTurns(messages);
     } catch {
-      // Ignore responses interrupted by logout or a session change.
+      if (revision === sessionRequest.current) setHistoryFailed(true);
     } finally {
       if (revision === sessionRequest.current) setLoadingMessages(false);
     }
@@ -453,13 +463,16 @@ export default function WorkspacePage() {
 
       setLoadingPageEvidence(true);
       try {
-        const res = await authFetch(
-          `${getApiUrl()}/api/v1/sources/${chunk.source_id}/pages/${chunk.page_number}/evidence`,
-        );
-        if (res.ok) {
-          const items: PageEvidenceItem[] = await res.json();
-          if (revision === evidenceRequest.current) setPageEvidence(items);
+        const items: PageEvidenceItem[] = [];
+        const url = `${getApiUrl()}/api/v1/sources/${chunk.source_id}/pages/${chunk.page_number}/evidence`;
+        while (revision === evidenceRequest.current) {
+          const res = await authFetch(`${url}?limit=200&offset=${items.length}`);
+          if (!res.ok) return;
+          const page: PageEvidenceItem[] = await res.json();
+          items.push(...page);
+          if (page.length < 200) break;
         }
+        if (revision === evidenceRequest.current) setPageEvidence(items);
       } catch {
         // Fallback to chunk's own content if page fetch fails
       } finally {
@@ -473,14 +486,22 @@ export default function WorkspacePage() {
     if (!workspace) return;
     setLoadingGallery(true);
     try {
-      const res = await authFetch(
-        `${getApiUrl()}/api/v1/sources/images/gallery?workspace_id=${workspace.id}`,
-      );
-      if (res.status === 401 || res.status === 403) return;
-      if (res.ok) {
-        const data: GalleryDocumentGroup[] = await res.json();
-        setGalleryGroups(data);
+      const groups = new Map<string, GalleryDocumentGroup>();
+      const url = `${getApiUrl()}/api/v1/sources/images/gallery?workspace_id=${workspace.id}`;
+      for (let offset = 0; ; offset += 200) {
+        const res = await authFetch(`${url}&limit=200&offset=${offset}`);
+        if (!res.ok) return;
+        const page: GalleryDocumentGroup[] = await res.json();
+        let count = 0;
+        for (const group of page) {
+          count += group.images.length;
+          const previous = groups.get(group.source_id);
+          if (previous) previous.images.push(...group.images);
+          else groups.set(group.source_id, group);
+        }
+        if (count < 200) break;
       }
+      setGalleryGroups(Array.from(groups.values()));
     } catch {
       // Backend unreachable
     } finally {
@@ -498,6 +519,7 @@ export default function WorkspacePage() {
     async (targetId: string, e: React.MouseEvent) => {
       e.stopPropagation();
       if (!window.confirm("Delete this conversation permanently?")) return;
+      const revision = sessionRequest.current;
       try {
         const res = await authFetch(
           `${getApiUrl()}/api/v1/chat/sessions/${targetId}`,
@@ -507,18 +529,17 @@ export default function WorkspacePage() {
         );
         if (res.status === 401 || res.status === 403) return;
         if (res.ok) {
+          sessionListRequest.current++;
           setChatSessions((prev) => prev.filter((s) => s.id !== targetId));
-          if (sessionId === targetId) {
-            activeStreamIdRef.current = null;
-            setSessionId(null);
-            setTurns([]);
+          if (sessionId === targetId && revision === sessionRequest.current) {
+            handleNewChat();
           }
         }
       } catch {
         // Ignore network errors
       }
     },
-    [sessionId],
+    [sessionId, handleNewChat],
   );
 
   useEffect(() => {
@@ -544,6 +565,13 @@ export default function WorkspacePage() {
     };
     const controller = new AbortController();
     const { signal } = controller;
+    let lastRefresh = 0;
+    const refreshIfDue = () => {
+      if (!document.hidden && Date.now() - lastRefresh >= 30 * 60 * 1000) {
+        lastRefresh = Date.now();
+        void refreshSession();
+      }
+    };
     let refreshTimer: ReturnType<typeof setInterval> | null = null;
     window.addEventListener("smartdoc-session-ended", endSession);
     const init = async () => {
@@ -563,10 +591,9 @@ export default function WorkspacePage() {
           setUser(profile);
           setWorkspace(list[0]);
           setAuthChecking(false);
-          void refreshSession();
-          refreshTimer = setInterval(() => {
-            void refreshSession();
-          }, 30 * 60 * 1000);
+          refreshIfDue();
+          document.addEventListener("visibilitychange", refreshIfDue);
+          refreshTimer = setInterval(refreshIfDue, 60 * 1000);
         }
       } catch {
         if (!signal.aborted) setAuthError(true);
@@ -576,6 +603,7 @@ export default function WorkspacePage() {
     return () => {
       controller.abort();
       if (refreshTimer) clearInterval(refreshTimer);
+      document.removeEventListener("visibilitychange", refreshIfDue);
       window.removeEventListener("smartdoc-session-ended", endSession);
     };
   }, [router]);
@@ -857,6 +885,11 @@ export default function WorkspacePage() {
       setSources((prev) => prev.filter((s) => s.id !== sourceId));
       setChatUploads((prev) => prev.filter((c) => c.sourceId !== sourceId));
       setGalleryGroups((prev) => prev.filter((g) => g.source_id !== sourceId));
+      setTurns((prev) => prev.map((turn) => ({
+        ...turn,
+        retrieved_chunks: turn.retrieved_chunks?.filter((c) => c.source_id !== sourceId),
+        citations: turn.citations?.filter((c) => c.source_id !== sourceId),
+      })));
       void fetchSources();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Delete failed");
@@ -869,7 +902,7 @@ export default function WorkspacePage() {
     async (e?: React.FormEvent) => {
       e?.preventDefault();
       const trimmed = question.trim();
-      if (!trimmed || asking || !workspace) return;
+      if (!trimmed || asking || loadingMessages || historyFailed || !workspace) return;
 
       setAsking(true);
       setQuestion("");
@@ -911,9 +944,9 @@ export default function WorkspacePage() {
                 : "Query failed. Please try again."),
           );
         }
+        void fetchSessions();
         if (activeStreamIdRef.current !== loadingTurn.id) return;
         setSessionId(data.session_id);
-        fetchSessions();
 
         setTurns((prev) =>
           prev.map((t) =>
@@ -944,7 +977,7 @@ export default function WorkspacePage() {
         }
       }
     },
-    [question, asking, workspace, sessionId, topK, fetchSessions],
+    [question, asking, loadingMessages, historyFailed, workspace, sessionId, topK, fetchSessions],
   );
 
   if (authChecking)
@@ -1134,6 +1167,7 @@ export default function WorkspacePage() {
         <textarea
           ref={textareaRef}
           rows={2}
+          maxLength={4000}
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           onKeyDown={(e) => {
@@ -1160,7 +1194,7 @@ export default function WorkspacePage() {
           </button>
           <button
             className="primary send"
-            disabled={!question.trim() || asking || loadingMessages}
+            disabled={!question.trim() || asking || loadingMessages || historyFailed}
             aria-label="Send question"
           >
             <ArrowUp />
@@ -1287,6 +1321,8 @@ export default function WorkspacePage() {
               <div className="column">
                 {loadingMessages ? (
                   <p>Loading conversation…</p>
+                ) : historyFailed ? (
+                  <p role="alert">Could not load this conversation. Select it again to retry.</p>
                 ) : !turns.length ? (
                   <div className="welcome">
                     <Layers className="mark" />
@@ -1310,7 +1346,11 @@ export default function WorkspacePage() {
                   </div>
                 ) : (
                   turns.map((t) => {
-                    const chunks = t.retrieved_chunks || [];
+                    // Removing a PDF leaves gaps in the original citation numbers.
+                    const numbers = new Map(t.citations?.map((c) => [c.parent_id, c.index]));
+                    const chunks = new Map(
+                      (t.retrieved_chunks || []).map((c, i) => [numbers.get(c.parent_id) ?? i + 1, c]),
+                    );
                     return t.role === "user" ? (
                       <div className="bubble" key={t.id}>
                         {t.content}
@@ -1333,11 +1373,12 @@ export default function WorkspacePage() {
                                     const n = Number(
                                       href?.match(/^#cite-(\d+)$/)?.[1],
                                     );
-                                    return chunks[n - 1] ? (
+                                    const chunk = chunks.get(n);
+                                    return chunk ? (
                                       <button
                                         className="cite"
                                         onClick={() =>
-                                          openEvidenceViewer(chunks[n - 1], n)
+                                          openEvidenceViewer(chunk, n)
                                         }
                                       >
                                         {n}
@@ -1355,18 +1396,18 @@ export default function WorkspacePage() {
                                   img: () => null,
                                 }}
                               >
-                                {normalizeAiMarkdown(t.content, chunks.length)}
+                                {normalizeAiMarkdown(t.content, chunks)}
                               </ReactMarkdown>
                             </div>
                             <div className="chips">
-                              {chunks.map((c, i) => (
+                              {Array.from(chunks, ([n, c]) => (
                                 <button
                                   className="outlined"
                                   key={c.parent_id}
                                   title={c.source_title}
-                                  onClick={() => openEvidenceViewer(c, i + 1)}
+                                  onClick={() => openEvidenceViewer(c, n)}
                                 >
-                                  <b>{i + 1}</b>
+                                  <b>{n}</b>
                                   <span>{c.source_title}</span> p.
                                   {c.page_number}
                                 </button>

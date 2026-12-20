@@ -6,11 +6,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.core.config import get_settings
-from app.services.pdf_storage import detach_workspace_pdfs, unexpired
+from app.services.pdf_storage import delete_workspace_data, unexpired
+from app.api.routes import ResourceId
 from app.core.database import mongo_manager
+from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
 from app.core.security import get_current_user
 from app.core.vector_store import pinecone_manager
 from app.models.schemas import WorkspaceCreate, WorkspaceOut
@@ -24,7 +26,6 @@ def _to_workspace_out(doc: dict, source_count: int = 0) -> WorkspaceOut:
         user_id=doc["user_id"],
         name=doc["name"],
         description=doc.get("description", ""),
-        pinecone_namespace=doc["pinecone_namespace"],
         source_count=source_count,
         created_at=doc["created_at"],
         updated_at=doc["updated_at"],
@@ -78,15 +79,18 @@ async def list_workspaces(
 @router.post("", response_model=WorkspaceOut, status_code=201)
 async def create_workspace(
     payload: WorkspaceCreate,
+    request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> WorkspaceOut:
+    await rate_limit_ip(request, "workspace_create_ip", 120)
+    await enforce_rate_limit("workspace_create", current_user["_id"], 30)
     db = mongo_manager.db
     ws_id = f"ws_{uuid.uuid4().hex[:12]}"
     now = datetime.now(timezone.utc)
     doc = {
         "_id": ws_id,
         "user_id": current_user["_id"],
-        "name": payload.name.strip(),
+        "name": payload.name,
         "description": payload.description.strip(),
         "pinecone_namespace": ws_id,
         "created_at": now,
@@ -98,7 +102,7 @@ async def create_workspace(
 
 @router.delete("/{workspace_id}")
 async def delete_workspace(
-    workspace_id: str,
+    workspace_id: ResourceId,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, str]:
     db = mongo_manager.db
@@ -106,16 +110,8 @@ async def delete_workspace(
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found.")
 
+    await delete_workspace_data(current_user["_id"], workspace_id=workspace_id)
     await pinecone_manager.delete_namespace(ws["pinecone_namespace"])
-
-    await detach_workspace_pdfs(current_user["_id"], workspace_id)
-    await db.pdf_parts.delete_many({"workspace_id": workspace_id})
-    await db.pdf_images.delete_many({"workspace_id": workspace_id})
-    await db["document_chunks"].delete_many({"workspace_id": workspace_id})
-    await db["raw_evidence"].delete_many({"workspace_id": workspace_id})
-    await db["ingestion_jobs"].delete_many({"workspace_id": workspace_id})
-    await db["chat_sessions"].delete_many({"workspace_id": workspace_id})
-    await db["chat_messages"].delete_many({"workspace_id": workspace_id})
 
     settings = get_settings()
     for base_dir in (settings.UPLOAD_DIR, settings.EXTRACTED_IMAGES_DIR):

@@ -4,10 +4,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from app.api.routes import ResourceId
 from app.core.database import mongo_manager
-from app.core.rate_limit import enforce_rate_limit
+from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
 from app.core.security import get_current_user
 from app.models.schemas import (
     ChatMessageOut,
@@ -17,7 +18,7 @@ from app.models.schemas import (
     ChatSessionOut,
     ChatSessionUpdate,
 )
-from app.services.rag_pipeline import execute_rag_query
+from app.services.rag_pipeline import ChatResourceNotFound, execute_rag_query
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
@@ -51,7 +52,7 @@ def _to_message_out(doc: dict[str, Any]) -> ChatMessageOut:
 
 @router.get("/sessions", response_model=list[ChatSessionOut])
 async def list_sessions(
-    workspace_id: str,
+    workspace_id: str = Query(min_length=1, max_length=64),
     limit: int = Query(default=100, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     current_user: dict[str, Any] = Depends(get_current_user),
@@ -64,7 +65,7 @@ async def list_sessions(
     cursor = (
         db["chat_sessions"]
         .find({"workspace_id": workspace_id, "user_id": current_user["_id"]})
-        .sort("updated_at", -1)
+        .sort([("updated_at", -1), ("_id", -1)])
         .skip(offset)
     )
     docs = await cursor.to_list(length=limit)
@@ -74,8 +75,11 @@ async def list_sessions(
 @router.post("/sessions", response_model=ChatSessionOut, status_code=201)
 async def create_session(
     payload: ChatSessionCreate,
+    request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> ChatSessionOut:
+    await rate_limit_ip(request, "session_create_ip", 120)
+    await enforce_rate_limit("session_create", current_user["_id"], 30)
     db = mongo_manager.db
     ws = await db["workspaces"].find_one({"_id": payload.workspace_id, "user_id": current_user["_id"]})
     if not ws:
@@ -98,7 +102,7 @@ async def create_session(
 
 @router.get("/sessions/{session_id}/messages", response_model=list[ChatMessageOut])
 async def get_session_messages(
-    session_id: str,
+    session_id: ResourceId,
     limit: int = Query(default=200, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     current_user: dict[str, Any] = Depends(get_current_user),
@@ -110,7 +114,7 @@ async def get_session_messages(
     cursor = (
         db["chat_messages"]
         .find({"session_id": session_id, "user_id": current_user["_id"]})
-        .sort("created_at", 1)
+        .sort([("created_at", 1), ("role", -1), ("_id", 1)])
         .skip(offset)
     )
     docs = await cursor.to_list(length=limit)
@@ -119,7 +123,7 @@ async def get_session_messages(
 
 @router.patch("/sessions/{session_id}", response_model=ChatSessionOut)
 async def rename_session(
-    session_id: str,
+    session_id: ResourceId,
     payload: ChatSessionUpdate,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> ChatSessionOut:
@@ -127,7 +131,7 @@ async def rename_session(
     now = datetime.now(timezone.utc)
     res = await db["chat_sessions"].find_one_and_update(
         {"_id": session_id, "user_id": current_user["_id"]},
-        {"$set": {"title": payload.title, "updated_at": now}},
+        {"$set": {"title": payload.title, "title_generated": True, "updated_at": now}},
         return_document=True,
     )
     if not res:
@@ -137,7 +141,7 @@ async def rename_session(
 
 @router.delete("/sessions/{session_id}")
 async def delete_session(
-    session_id: str,
+    session_id: ResourceId,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, str]:
     db = mongo_manager.db
@@ -155,17 +159,14 @@ async def delete_session(
 @router.post("/query", response_model=ChatQueryResponse)
 async def query_rag(
     payload: ChatQueryRequest,
+    request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> ChatQueryResponse:
+    await rate_limit_ip(request, "chat_query_ip", 120)
     await enforce_rate_limit("chat_query", current_user["_id"], max_requests=30, window_seconds=60)
-    db = mongo_manager.db
-    ws = await db["workspaces"].find_one({"_id": payload.workspace_id, "user_id": current_user["_id"]})
-    if not ws:
-        raise HTTPException(status_code=404, detail="Workspace not found.")
-
     try:
         return await execute_rag_query(payload, user_id=current_user["_id"])
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ChatResourceNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=400, detail="Could not process this question. Please retry.") from None
