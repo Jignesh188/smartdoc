@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from fastapi.responses import StreamingResponse
+
 from app.api.routes import ResourceId
+from app.core.logger import get_logger
 from app.core.database import mongo_manager
 from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
 from app.core.security import get_current_user
@@ -18,8 +22,10 @@ from app.models.schemas import (
     ChatSessionOut,
     ChatSessionUpdate,
 )
-from app.services.rag_pipeline import ChatResourceNotFound, execute_rag_query
+from app.services.rag_pipeline import ChatResourceNotFound, execute_rag_query, stream_rag_query
+from app.services.retrieval import SearchUnavailable
 
+logger = get_logger("chat")
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
 
@@ -156,17 +162,39 @@ async def delete_session(
     return {"status": "deleted", "session_id": session_id}
 
 
+async def _answer_events(payload: ChatQueryRequest, user_id: str):
+    try:
+        async for part in stream_rag_query(payload, user_id):
+            if isinstance(part, str):
+                event = {"type": "delta", "text": part}
+            else:
+                event = {"type": "done", "data": part.model_dump(mode="json")}
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+    except (ChatResourceNotFound, SearchUnavailable) as exc:
+        yield json.dumps({"type": "error", "detail": str(exc)}) + "\n"
+    except Exception as exc:
+        logger.warning("Answer stream failed (%s)", type(exc).__name__)
+        yield json.dumps({"type": "error", "detail": "The answer was interrupted. Please retry."}) + "\n"
+
+
 @router.post("/query", response_model=ChatQueryResponse)
 async def query_rag(
     payload: ChatQueryRequest,
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
-) -> ChatQueryResponse:
+) -> ChatQueryResponse | StreamingResponse:
     await rate_limit_ip(request, "chat_query_ip", 120)
     await enforce_rate_limit("chat_query", current_user["_id"], max_requests=30, window_seconds=60)
+    if "application/x-ndjson" in request.headers.get("accept", ""):
+        return StreamingResponse(
+            _answer_events(payload, current_user["_id"]), media_type="application/x-ndjson",
+            headers={"X-Accel-Buffering": "no", "Cache-Control": "private, no-store, no-transform"},
+        )
     try:
         return await execute_rag_query(payload, user_id=current_user["_id"])
     except ChatResourceNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
+    except SearchUnavailable as exc:
+        raise HTTPException(503, str(exc)) from None
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=400, detail="Could not process this question. Please retry.") from None

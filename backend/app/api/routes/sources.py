@@ -261,7 +261,7 @@ async def get_extracted_images_gallery(
                 storage.unexpired(),
             ],
         },
-        {"_id": 1, "status": 1, "embedded": 1},
+        {"_id": 1, "status": 1, "embedded": 1, "keyword_until": 1},
     ).to_list(length=None)
     source_filters = []
     for src in sources:

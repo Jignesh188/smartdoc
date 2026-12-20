@@ -20,7 +20,7 @@ from app.core.logger import get_logger
 from app.core.vector_store import pinecone_manager
 
 from app.services.chunking import ChunkRecord, build_multimodal_chunks
-from app.services.embeddings import embedding_service
+from app.services.embeddings import EmbeddingUnavailable, embedding_service
 from app.services.pdf_limits import BudgetWait, RetryLater
 from app.services.pdf_parser import InvalidPDF, parse_pdf_multimodal
 from app.services.pdf_storage import cleanup, now, schedule_cleanup, transaction
@@ -186,7 +186,7 @@ async def read_batch(source, offset):
     return batch, figures
 
 
-async def prepare(source, offset):
+async def prepare(source, offset, *, keywords_only=False):
     batch, figures = await read_batch(source, offset)
     if figures:
         async with asyncio.TaskGroup() as tasks:
@@ -196,6 +196,8 @@ async def prepare(source, offset):
                 chunk.raw_content = caption
                 chunk.text_for_embedding = f"Image description (Page {chunk.page_number}): {caption}"
                 chunk.token_estimate = max(1, len(caption) // 4)
+    if keywords_only:
+        return batch, None, "", []
     texts = [c.text_for_embedding for c in batch if c.text_for_embedding]
     fingerprint = hashlib.sha256(repr(texts).encode()).hexdigest()
     if source.get("retry_offset") == offset:
@@ -240,11 +242,13 @@ async def write_batch(source, batch, vectors):
     db = mongo_manager.db
     owner = {"source_id": source["_id"], "user_id": source["user_id"], "workspace_id": source["workspace_id"]}
     raw, docs, records = [], [], []
-    for vector in vectors:
+    if vectors is not None and len(vectors) != sum(bool(c.text_for_embedding) for c in batch):
+        raise RuntimeError("Embedding count does not match the searchable chunks")
+    for vector in vectors or []:
         if (not any(vector) or len(vector) != len(vectors[0])
                 or not all(math.isfinite(v) for v in vector)):
             raise RuntimeError("Invalid embedding")
-    vector_iter = iter(vectors)
+    vector_iter = iter(vectors or [])
     for chunk in batch:
         meta = {"parent_id": chunk.parent_id, "source_id": source["_id"], "kind": chunk.kind,
                 "page_number": chunk.page_number, "chunk_index": chunk.chunk_index, "language": chunk.language}
@@ -260,15 +264,18 @@ async def write_batch(source, batch, vectors):
         }, upsert=True))
         if not chunk.text_for_embedding:
             continue
-        vector = next(vector_iter)
         docs.append(ReplaceOne({"_id": "chk_" + chunk.parent_id}, {
             **shared, "pinecone_vector_id": vector_id, "content": chunk.text_for_embedding,
             "token_count": chunk.token_estimate,
         }, upsert=True))
-        records.append({"id": vector_id, "values": vector, "metadata": meta})
+        if vectors is not None:
+            records.append({"id": vector_id, "values": next(vector_iter), "metadata": meta})
 
     async def save(session):
-        result = await db.sources.update_one(fence(source), {"$set": {"updated_at": now(), "wrote_vectors": True}}, session=session)
+        fields = {"updated_at": now()}
+        if records:
+            fields["wrote_vectors"] = True
+        result = await db.sources.update_one(fence(source), {"$set": fields}, session=session)
         if not result.matched_count:
             raise LostLease()
         await db.raw_evidence.bulk_write(raw, session=session)
@@ -282,7 +289,7 @@ async def write_batch(source, batch, vectors):
         await pinecone_manager.upsert_vectors(source["namespace"], records)
         # Probe the first published range and the end of a complete source.
         last = source["stage"] == "embedding" and source.get("embedded", 0) + len(batch) == source["staged"]
-        if last or not source.get("searchable"):
+        if last or not source.get("embedded"):
             if not await pinecone_manager.visible(source["namespace"], records[-1]):
                 raise RuntimeError("Index visibility pending")
     return len(records)
@@ -309,13 +316,15 @@ async def publish_batch(source, prepared):
               + sum(c.kind == kind and bool(c.text_for_embedding) for c in batch)
               for kind in ("text", "image", "table")}
     warnings = set(source.get("warnings", []))
+    if end >= source.get("keyword_until", 0):
+        warnings.discard(KEYWORD_WARNING)
     if any(c.image_hash and not c.text_for_embedding for c in batch):
         warnings.add("Some figures have no description. Only extracted text and available captions are searchable.")
     if skipped:
         warnings.add("Some chunks were skipped because they were rejected by the embedding safety filter.")
     fields = {**counts, "embedded": end, "chunk_count": sum(counts.values()),
               "searchable": bool(source.get("searchable") or written), "retry_offset": None,
-              "published_page": batch[-1].page_number, "warnings": sorted(warnings)}
+              "published_page": max(source.get("published_page", 0), batch[-1].page_number), "warnings": sorted(warnings)}
     if source["stage"] == "embedding":
         fields["progress_percent"] = 100 * end // source["staged"]
         if end == source["staged"]:
@@ -354,11 +363,32 @@ async def pipeline(source, deadline):
                 await asyncio.gather(ahead, return_exceptions=True)
 
 
+KEYWORD_WARNING = "Keyword search is available while semantic indexing retries."
+
+
+async def publish_keywords(source):
+    """Publish staged evidence without advancing the Pinecone checkpoint."""
+    deadline = time.monotonic() + 12
+    offset = max(source.get("keyword_until", 0), source.get("embedded", 0))
+    for _ in range(6):
+        if offset >= source["staged"] or time.monotonic() >= deadline:
+            break
+        batch, _, _, _ = await prepare(source, offset, keywords_only=True)
+        await write_batch(source, batch, None)
+        offset += len(batch)
+        available = source.get("searchable", False) or any(c.text_for_embedding for c in batch)
+        await checkpoint(source, {
+            "keyword_until": offset, "searchable": available, "published_page": batch[-1].page_number,
+            "warnings": sorted(set(source.get("warnings", [])) | ({KEYWORD_WARNING} if available else set())),
+        })
+    if offset < source["staged"] or source["stage"] == "extracting":
+        return {"wait": 1}
+    raise EmbeddingUnavailable(300)
+
+
 async def process(source):
     started = time.monotonic()
     if source["stage"] == "extracting":
-        if source["staged"] and not source.get("embedded"):
-            await publish_batch(source, await prepare(source, 0))
         original = await mongo_manager.db.pdf_parts.find_one({"_id": source["_id"]}, {"data": 1})
         if not original:
             raise InvalidPDF("The original PDF is unavailable. Please upload it again.")
@@ -367,7 +397,7 @@ async def process(source):
         logger.info("pdf verified %s bytes=%d seconds=%.3f", source["_id"], len(data), time.monotonic()-started)
         while source["stage"] == "extracting":
             # Publish a first batch early and retain the verified PDF for subsequent ranges.
-            if source["staged"] and not source.get("embedded"):
+            if source["staged"] and not source.get("embedded") and not source.get("keyword_until"):
                 await publish_batch(source, await prepare(source, 0))
             if source["next_page"] > initial_page and time.monotonic() - started > 20:
                 return {"wait": 0}
@@ -412,7 +442,13 @@ async def advance(sid):
             raise InvalidPDF("PDF processing was interrupted repeatedly. Please re-upload.")
         warmup = asyncio.create_task(pinecone_manager.warm_writer())
         try:
-            result = await asyncio.wait_for(process(source), timeout=45)
+            async with asyncio.timeout(45):
+                try:
+                    result = await process(source)
+                except Exception as exc:
+                    if not isinstance(retry_reason(exc), EmbeddingUnavailable):
+                        raise
+                    result = await publish_keywords(source)
         finally:
             warmup.cancel()
             await asyncio.gather(warmup, return_exceptions=True)
@@ -426,7 +462,7 @@ async def advance(sid):
         delay = min(300, 3 * 2 ** (attempts - 1))
         if isinstance(error, RetryLater):
             delay = min(3600, error.seconds)
-        if isinstance(error, BudgetWait):
+        if isinstance(error, (BudgetWait, EmbeddingUnavailable)):
             attempts = max(0, attempts - 1)
         fields = {"attempts": attempts, "retry_at": now() + timedelta(seconds=delay)}
         result = {"wait": delay, "reason": "provider"}

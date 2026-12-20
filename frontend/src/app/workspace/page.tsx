@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { readAnswer } from "@/lib/chatStream";
 import { Brand, studio } from "../Brand";
 import { useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
@@ -260,11 +261,13 @@ function Dialog({
   close,
   children,
   wide = false,
+  destructive = false,
 }: {
   label: string;
   close: () => void;
   children: React.ReactNode;
   wide?: boolean;
+  destructive?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -279,14 +282,18 @@ function Dialog({
     <dialog
       ref={ref}
       aria-label={label}
-      className={wide ? "wide" : ""}
-      onCancel={close}
+      className={wide ? "wide" : destructive ? "confirmDelete" : ""}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
       onClick={(e) => {
         if (e.target === ref.current) close();
       }}
     >
       <div>
         <header className="row">
+          {destructive && <span className="deleteIcon"><Trash2 aria-hidden="true" /></span>}
           <h3>{label}</h3>
           <button aria-label="Close" onClick={close}>
             <X />
@@ -354,6 +361,10 @@ export default function WorkspacePage() {
   const [uploadQueue, setUploadQueue] = useState<QueuedUpload[]>([]);
   const [chatUploads, setChatUploads] = useState<ChatUploadCard[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
+  const [pendingDelete, setPendingDelete] = useState<{
+    id: string; title: string; kind: "conversation" | "document";
+  } | null>(null);
+  const [deleteError, setDeleteError] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -390,10 +401,12 @@ export default function WorkspacePage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const activeStreamIdRef = useRef<string | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRequest.current?.abort(), []);
 
   const handleLogout = useCallback(async () => {
-    activeStreamIdRef.current = null;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
     setAuthChecking(true);
     const confirmed = await logoutSession();
     router.replace(confirmed ? "/login" : "/login?logout=unconfirmed");
@@ -416,7 +429,8 @@ export default function WorkspacePage() {
   }, [workspace]);
 
   const handleNewChat = useCallback(() => {
-    activeStreamIdRef.current = null;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
     setActiveView("chat");
     sessionRequest.current++;
     setHistoryFailed(false);
@@ -429,7 +443,8 @@ export default function WorkspacePage() {
   }, []);
 
   const loadSession = useCallback(async (session: ChatSessionItem) => {
-    activeStreamIdRef.current = null;
+    activeRequest.current?.abort();
+    activeRequest.current = null;
     setActiveView("chat");
     setSessionId(session.id);
     setIsSidebarOpen(false);
@@ -515,33 +530,6 @@ export default function WorkspacePage() {
     fetchGallery();
   }, [fetchGallery]);
 
-  const handleDeleteSession = useCallback(
-    async (targetId: string, e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (!window.confirm("Delete this conversation permanently?")) return;
-      const revision = sessionRequest.current;
-      try {
-        const res = await authFetch(
-          `${getApiUrl()}/api/v1/chat/sessions/${targetId}`,
-          {
-            method: "DELETE",
-          },
-        );
-        if (res.status === 401 || res.status === 403) return;
-        if (res.ok) {
-          sessionListRequest.current++;
-          setChatSessions((prev) => prev.filter((s) => s.id !== targetId));
-          if (sessionId === targetId && revision === sessionRequest.current) {
-            handleNewChat();
-          }
-        }
-      } catch {
-        // Ignore network errors
-      }
-    },
-    [sessionId, handleNewChat],
-  );
-
   useEffect(() => {
     if (!asking) return;
     const interval = setInterval(() => {
@@ -559,7 +547,8 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     const endSession = () => {
-      activeStreamIdRef.current = null;
+      activeRequest.current?.abort();
+      activeRequest.current = null;
       setAuthChecking(true);
       router.replace("/login");
     };
@@ -725,7 +714,9 @@ export default function WorkspacePage() {
   }, [activeView, fetchSources]);
 
   useEffect(() => {
-    if (turns.length > 0 && chatEndRef.current) {
+    if (turns.at(-1)?.streaming) {
+      chatEndRef.current?.scrollIntoView({ behavior: "instant", block: "end" });
+    } else if (turns.length > 0 && chatEndRef.current) {
       chatEndRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
     }
   }, [turns]);
@@ -863,36 +854,43 @@ export default function WorkspacePage() {
     return () => window.removeEventListener("paste", handlePaste);
   }, [enqueuePdfFiles]);
 
-  const handleDeleteSource = async (sourceId: string) => {
-    setUploadError(null);
-    if (
-      !window.confirm(
-        "Delete this document and its searchable evidence permanently?",
-      )
-    )
-      return;
-    setDeletingId(sourceId);
+  const dismissDelete = () => {
+    if (deletingId) return;
+    setPendingDelete(null);
+    setDeleteError("");
+  };
+
+  const confirmDelete = async () => {
+    if (!pendingDelete || deletingId) return;
+    const { id, kind } = pendingDelete;
+    const revision = sessionRequest.current;
+    const path = kind === "conversation" ? "chat/sessions" : "sources";
+    setDeletingId(id);
+    setDeleteError("");
     try {
-      const res = await authFetch(`${getApiUrl()}/api/v1/sources/${sourceId}`, {
-        method: "DELETE",
-      });
-      if (res.status === 401 || res.status === 403) return;
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.detail || "Failed to delete");
+      const res = await authFetch(`${getApiUrl()}/api/v1/${path}/${id}`, { method: "DELETE" });
+      if (!res.ok && res.status !== 404) throw new Error();
+      if (kind === "conversation") {
+        sessionListRequest.current++;
+        setChatSessions((prev) => prev.filter((s) => s.id !== id));
+        if (sessionId === id && revision === sessionRequest.current) handleNewChat();
+      } else {
+        sourceVersion.current = "";
+        setSources((prev) => prev.filter((s) => s.id !== id));
+        setChatUploads((prev) => prev.filter((c) => c.sourceId !== id));
+        setGalleryGroups((prev) => prev.filter((g) => g.source_id !== id));
+        if (detail === id) setDetail("");
+        if (evidenceViewer?.chunk.source_id === id) setEvidenceViewer(null);
+        setTurns((prev) => prev.map((turn) => ({
+          ...turn,
+          retrieved_chunks: turn.retrieved_chunks?.filter((c) => c.source_id !== id),
+          citations: turn.citations?.filter((c) => c.source_id !== id),
+        })));
+        void fetchSources();
       }
-      sourceVersion.current = "";
-      setSources((prev) => prev.filter((s) => s.id !== sourceId));
-      setChatUploads((prev) => prev.filter((c) => c.sourceId !== sourceId));
-      setGalleryGroups((prev) => prev.filter((g) => g.source_id !== sourceId));
-      setTurns((prev) => prev.map((turn) => ({
-        ...turn,
-        retrieved_chunks: turn.retrieved_chunks?.filter((c) => c.source_id !== sourceId),
-        citations: turn.citations?.filter((c) => c.source_id !== sourceId),
-      })));
-      void fetchSources();
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "Delete failed");
+      setPendingDelete(null);
+    } catch {
+      setDeleteError(`Could not delete this ${kind}. Please try again.`);
     } finally {
       setDeletingId(null);
     }
@@ -920,13 +918,15 @@ export default function WorkspacePage() {
         retrieved_chunks: [],
         isLoading: true,
       };
-      activeStreamIdRef.current = loadingTurn.id;
+      const controller = new AbortController();
+      activeRequest.current = controller;
       setTurns((prev) => [...prev, userTurn, loadingTurn]);
 
       try {
         const res = await authFetch(`${getApiUrl()}/api/v1/chat/query`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+          signal: controller.signal,
           body: JSON.stringify({
             workspace_id: workspace.id,
             session_id: sessionId,
@@ -935,17 +935,14 @@ export default function WorkspacePage() {
           }),
         });
         if (res.status === 401 || res.status === 403) return;
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data) {
-          throw new Error(
-            (typeof data?.detail === "string" && data.detail) ||
-              (res.status === 504
-                ? "The request timed out. Please try again."
-                : "Query failed. Please try again."),
-          );
-        }
+        const data = await readAnswer(res, (text) => {
+          if (controller.signal.aborted) return;
+          setTurns((prev) => prev.map((turn) =>
+            turn.id === loadingTurn.id ? { ...turn, content: text, isLoading: false, streaming: true } : turn,
+          ));
+        });
+        if (controller.signal.aborted) return;
         void fetchSessions();
-        if (activeStreamIdRef.current !== loadingTurn.id) return;
         setSessionId(data.session_id);
 
         setTurns((prev) =>
@@ -954,8 +951,7 @@ export default function WorkspacePage() {
           ),
         );
       } catch (err) {
-        if (activeStreamIdRef.current !== loadingTurn.id) return;
-        activeStreamIdRef.current = null;
+        if (controller.signal.aborted) return;
         setTurns((prev) =>
           prev.map((t) =>
             t.id === loadingTurn.id
@@ -969,10 +965,8 @@ export default function WorkspacePage() {
           ),
         );
       } finally {
-        if (
-          activeStreamIdRef.current === loadingTurn.id ||
-          activeStreamIdRef.current === null
-        ) {
+        if (activeRequest.current === controller) {
+          activeRequest.current = null;
           setAsking(false);
         }
       }
@@ -1256,7 +1250,7 @@ export default function WorkspacePage() {
                   </button>
                   <button
                     aria-label="Delete conversation"
-                    onClick={(e) => handleDeleteSession(s.id, e)}
+                    onClick={() => setPendingDelete({ id: s.id, title: s.title, kind: "conversation" })}
                   >
                     <Trash2 />
                   </button>
@@ -1361,7 +1355,9 @@ export default function WorkspacePage() {
                           <Layers className="mark" />
                           SmartDoc
                         </strong>
-                        {t.isLoading ? (
+                        {t.streaming ? (
+                          <div className="streamText" aria-busy="true">{t.content}</div>
+                        ) : t.isLoading ? (
                           <p role="status">{THINKING_STATES[thinkingState]}</p>
                         ) : (
                           <>
@@ -1399,6 +1395,15 @@ export default function WorkspacePage() {
                                 {normalizeAiMarkdown(t.content, chunks)}
                               </ReactMarkdown>
                             </div>
+                            {Array.from(chunks, ([n, c]) =>
+                              c.kind === "image" && c.image_url ? (
+                                <button className="answerFigure" key={c.parent_id}
+                                  onClick={() => openEvidenceViewer(c, n)}>
+                                  <AuthenticatedImage src={c.image_url} alt={c.content_preview || c.source_title} />
+                                  <span>[{n}] {c.source_title} · Page {c.page_number}</span>
+                                </button>
+                              ) : null,
+                            )}
                             <div className="chips">
                               {Array.from(chunks, ([n, c]) => (
                                 <button
@@ -1525,7 +1530,7 @@ export default function WorkspacePage() {
                     <button
                       aria-label={"Delete " + s.title}
                       disabled={!!deletingId}
-                      onClick={() => handleDeleteSource(s.id)}
+                      onClick={() => setPendingDelete({ id: s.id, title: s.title, kind: "document" })}
                     >
                       <Trash2 />
                     </button>
@@ -1657,7 +1662,7 @@ export default function WorkspacePage() {
           </header>
           <small>
             Citation [{evidenceViewer?.citationIndex}] · Page {ev.page_number} ·{" "}
-            {(ev.score * 100).toFixed(1)}% similarity
+            {ev.score > 0 ? `${(ev.score * 100).toFixed(1)}% similarity` : "Keyword match"}
           </small>
           <div className="chips filters">
             {["All", "Text", "Tables", "Images", "Preview"].map((x) => (
@@ -1807,7 +1812,7 @@ export default function WorkspacePage() {
             </button>
             <button
               disabled={!!deletingId}
-              onClick={() => handleDeleteSource(selected.id)}
+              onClick={() => setPendingDelete({ id: selected.id, title: selected.title, kind: "document" })}
             >
               <Trash2 />
               Delete document
@@ -1848,6 +1853,23 @@ export default function WorkspacePage() {
               {preview(selected.id, page)}
             </>
           )}
+        </Dialog>
+      )}
+      {pendingDelete && (
+        <Dialog destructive label={`Delete ${pendingDelete.kind}?`} close={dismissDelete}>
+          <p className="deleteTitle">{pendingDelete.title}</p>
+          <p>
+            {pendingDelete.kind === "conversation"
+              ? "All messages in this conversation will be permanently deleted. Your documents will stay in the workspace."
+              : "This PDF and its searchable evidence will be permanently deleted. Your conversations will stay in the workspace."}
+          </p>
+          {deleteError && <p className="deleteError" role="alert">{deleteError}</p>}
+          <div className="deleteActions">
+            <button autoFocus className="outlined" disabled={!!deletingId} onClick={dismissDelete}>Cancel</button>
+            <button className="deleteAction" disabled={!!deletingId} onClick={confirmDelete}>
+              {deletingId ? "Deleting…" : `Delete ${pendingDelete.kind}`}
+            </button>
+          </div>
         </Dialog>
       )}
       {lightboxImage && (

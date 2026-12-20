@@ -107,6 +107,13 @@ class MongoManager:
             ),
         ])
 
+        # Use a separate language override: chunk.language contains ISO codes,
+        # including languages which MongoDB does not have a stemmer for.
+        await db[Collections.DOCUMENT_CHUNKS].create_index(
+            [("user_id", ASCENDING), ("workspace_id", ASCENDING), ("content", "text")],
+            name="ix_chunks_workspace_text", default_language="none", language_override="fts_language",
+        )
+
         await db[Collections.RAW_EVIDENCE].create_indexes([
             IndexModel([("parent_id", ASCENDING)], unique=True, name="ux_raw_evidence_parent_id"),
             IndexModel(

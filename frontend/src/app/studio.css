@@ -914,3 +914,76 @@ dialog .controls,
     scroll-behavior: auto !important;
   }
 }
+
+.studio dialog.confirmDelete {
+  width: min(440px, calc(100% - 32px));
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 24px 80px #221b1533;
+}
+.studio dialog.confirmDelete::backdrop {
+  background: rgb(26 22 19 / 38%);
+  backdrop-filter: blur(3px);
+}
+.confirmDelete .row { justify-content: flex-start; gap: 12px; }
+.confirmDelete h3 { font-size: 19px; font-weight: 600; letter-spacing: -.025em; }
+.confirmDelete header button { margin-left: auto; padding: 6px; color: var(--muted); }
+.confirmDelete .deleteIcon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  color: #b52d20;
+  background: #fff0ec;
+  border-radius: 12px;
+}
+.confirmDelete .deleteIcon svg { width: 20px; height: 20px; }
+.confirmDelete p { font-size: 14px; line-height: 1.6; color: var(--muted); }
+.confirmDelete p.deleteTitle {
+  font-weight: 600;
+  color: var(--ink);
+  max-height: 6.4em;
+  overflow: auto;
+  margin-bottom: 6px;
+}
+.confirmDelete .deleteActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 24px;
+}
+.confirmDelete .deleteActions button { padding: 11px 16px; }
+.confirmDelete button.deleteAction { background: #bc3023; color: white; }
+.confirmDelete button.deleteAction:hover { background: #99281e; }
+.confirmDelete p.deleteError { color: #aa2418; margin-top: 12px; }
+.streamText {
+  white-space: pre-wrap;
+  font-size: 16px;
+  margin: 12px 0;
+  line-height: 1.75;
+}
+.streamText::after {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  background: var(--orange);
+}
+.studio button.answerFigure {
+  display: grid;
+  width: min(100%, 480px);
+  gap: 10px;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: white;
+  text-align: left;
+  color: var(--muted);
+  font-size: 13px;
+}
+.studio button.answerFigure:hover { border-color: var(--action); }
+.answerFigure img { width: 100%; max-height: 320px; object-fit: contain; }

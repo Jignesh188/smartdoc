@@ -106,6 +106,7 @@ export interface ChatTurn {
   model_used?: string | null;
   latency_ms?: number | null;
   isLoading?: boolean;
+  streaming?: boolean;
 }
 
 export interface ChatSessionItem {

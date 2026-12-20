@@ -3,12 +3,13 @@ from __future__ import annotations
 from typing import Literal
 from array import array
 import base64
+import math
 import sys
 import time
 
 from app.services.pdf_limits import reserve_calls, RetryLater
 
-from openai import AsyncOpenAI
+from openai import APIConnectionError, AsyncOpenAI
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
@@ -23,11 +24,16 @@ def ordered_vectors(response, count):
     return [item.embedding for item in data]
 
 
+class EmbeddingUnavailable(RetryLater):
+    """Provider reported an unavailable deployment, even if HTTP status was 400."""
+
+
 class NvidiaEmbeddingService:
     """Async NVIDIA NIM Embedding client for `nvidia/nemotron-3.5-embed-8b`."""
 
     def __init__(self) -> None:
         self._client: AsyncOpenAI | None = None
+        self._retry_after = 0.0
 
     def _get_client(self) -> AsyncOpenAI:
         if self._client is None:
@@ -46,91 +52,58 @@ class NvidiaEmbeddingService:
         self,
         texts: list[str],
         input_type: Literal["query", "passage"],
-    ) -> list[list[float]]:
+    ) -> list[list[float] | None]:
         settings = get_settings()
+        if time.monotonic() < self._retry_after:
+            raise EmbeddingUnavailable(120)
         client = self._get_client()
-        if input_type == "passage":
+        passage = input_type == "passage"
+        if passage:
             await reserve_calls("embed", settings.PDF_EMBED_RPM)
-            start = time.monotonic()
-            # Avoid decimal JSON expansion and the SDK's nested automatic retries.
-            try:
-                response = await client.with_options(timeout=40, max_retries=0).embeddings.create(
-                    model=settings.NVIDIA_EMBED_MODEL, input=texts, encoding_format="base64",
-                    extra_body={"input_type": "passage", "truncate": "END"},
-                )
-            except Exception as exc:
-                status_code = getattr(exc, "status_code", None)
-                if status_code == 429:
-                    response = getattr(exc, "response", None)
-                    retry = response.headers.get("retry-after", "") if response else ""
-                    raise RetryLater(int(retry) if retry.isdigit() else 60) from None
-                err_str = str(exc).lower()
-                is_bad_request = (
-                    status_code in (400, 422)
-                    or "content safety" in err_str
-                )
-                if is_bad_request:
-                    if len(texts) > 1:
-                        logger.warning(
-                            "Passage batch rejected (%s); retrying %d chunks individually",
-                            status_code or "bad_request",
-                            len(texts),
-                        )
-                        isolated: list[list[float] | None] = []
-                        for text in texts:
-                            isolated.extend(await self._embed_batch([text], input_type="passage"))
-                        return isolated  # type: ignore[return-value]
-                    logger.warning(
-                        "Skipping single passage rejected by embedding API (%s)",
-                        status_code or "content_safety",
-                    )
-                    return [None]  # type: ignore[list-item]
-                raise
-            vectors = []
-            for item in ordered_vectors(response, len(texts)):
-                if isinstance(item, str):
-                    values = array("f")
-                    values.frombytes(base64.b64decode(item, validate=True))
-                    if sys.byteorder != "little":
-                        values.byteswap()
-                    item = values.tolist()
-                vectors.append(item)
-            logger.info("pdf embedding rows=%d seconds=%.3f", len(texts), time.monotonic() - start)
-            return vectors
         try:
-            response = await client.with_options(timeout=12.0, max_retries=1).embeddings.create(
-                model=settings.NVIDIA_EMBED_MODEL,
-                input=texts,
-                encoding_format="float",
+            response = await client.with_options(timeout=40 if passage else 10, max_retries=0).embeddings.create(
+                model=settings.NVIDIA_EMBED_MODEL, input=texts, encoding_format="base64",
                 extra_body={"input_type": input_type, "truncate": "END"},
             )
-            return ordered_vectors(response, len(texts))
         except Exception as exc:
-            err_str = str(exc).lower()
-            is_bad_request = "content safety" in err_str or "422" in err_str or "400" in err_str
-            if not is_bad_request:
-                raise
-            logger.warning("Embedding request rejected (%s), retrying without extra_body", type(exc).__name__)
-            try:
-                response = await client.with_options(timeout=12.0, max_retries=0).embeddings.create(
-                    model=settings.NVIDIA_EMBED_MODEL,
-                    input=texts,
-                    encoding_format="float",
-                )
-                return ordered_vectors(response, len(texts))
-            except Exception as retry_exc:
-                logger.error("Embedding retry also failed: %s", type(retry_exc).__name__)
-                raise RuntimeError(
-                    "This question could not be processed by the embedding service."
-                ) from retry_exc
+            status = getattr(exc, "status_code", None)
+            detail = str(getattr(exc, "body", None) or exc).lower()
+            if (isinstance(exc, APIConnectionError) or status in (500, 502, 503, 504)
+                    or "degraded" in detail or "function cannot be invoked" in detail):
+                self._retry_after = time.monotonic() + 60
+                logger.warning("Embedding deployment unavailable (%s)", status)
+                raise EmbeddingUnavailable(120) from None
+            if status == 429:
+                retry = getattr(getattr(exc, "response", None), "headers", {}).get("retry-after", "")
+                raise RetryLater(int(retry) if retry.isdigit() else 60) from None
+            if passage and any(term in detail for term in ("content safety", "content filter", "content_filter")):
+                if len(texts) == 1:
+                    return [None]
+                mid = len(texts) // 2
+                left = await self._embed_batch(texts[:mid], "passage")
+                return left + await self._embed_batch(texts[mid:], "passage")
+            raise
 
-    async def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        vectors = []
+        for item in ordered_vectors(response, len(texts)):
+            if isinstance(item, str):
+                values = array("f")
+                values.frombytes(base64.b64decode(item, validate=True))
+                if sys.byteorder != "little":
+                    values.byteswap()
+                item = values.tolist()
+            if not any(item) or not all(math.isfinite(x) for x in item):
+                raise RuntimeError("Invalid embedding")
+            vectors.append(item)
+        return vectors
+
+    async def embed_passages(self, texts: list[str]) -> list[list[float] | None]:
         """Embeds document chunks in configurable batches."""
         if not texts:
             return []
         settings = get_settings()
         batch_size = max(1, settings.EMBEDDING_BATCH_SIZE)
-        all_vectors: list[list[float]] = []
+        all_vectors: list[list[float] | None] = []
 
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
@@ -142,6 +115,8 @@ class NvidiaEmbeddingService:
     async def embed_query(self, query: str) -> list[float]:
         """Embeds a user query."""
         vectors = await self._embed_batch([query], input_type="query")
+        if not vectors or vectors[0] is None:
+            raise RuntimeError("Missing query vector")
         return vectors[0]
 
 

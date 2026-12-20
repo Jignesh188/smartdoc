@@ -74,7 +74,7 @@ def create_app() -> FastAPI:
         try:
             response = await call_next(request)
             if request.url.path.startswith("/api/v1/"):
-                response.headers["Cache-Control"] = "private, no-store"
+                response.headers["Cache-Control"] = "private, no-store, no-transform"
             return response
         except Exception as exc:
             route = request.scope.get("route")

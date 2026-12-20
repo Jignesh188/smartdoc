@@ -22,8 +22,12 @@ def is_searchable(doc):
     return doc["status"] == "indexed" or (doc["status"] == "processing" and doc.get("searchable", False))
 
 
+def published_count(doc):
+    return max(doc.get("embedded", 0), doc.get("keyword_until", 0))
+
+
 def visible_rows(doc):
-    return {} if doc["status"] == "indexed" else {"chunk_index": {"$lt": doc.get("embedded", 0)}}
+    return {} if doc["status"] == "indexed" else {"chunk_index": {"$lt": published_count(doc)}}
 
 
 def now():

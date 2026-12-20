@@ -86,7 +86,11 @@ async def caption_single_image(client: httpx.AsyncClient, image: bytes, page_num
 
             resp.raise_for_status()
             data = resp.json()
-            caption = (data["choices"][0]["message"].get("content") or "").strip()
+            content = data["choices"][0]["message"].get("content")
+            if isinstance(content, list):
+                content = " ".join(block.get("text", "") for block in content
+                                   if isinstance(block, dict) and block.get("type") == "text")
+            caption = content.strip() if isinstance(content, str) else ""
             if not caption:
                 raise RuntimeError("Empty vision response from OpenRouter")
             logger.info(
