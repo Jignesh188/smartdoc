@@ -5,22 +5,23 @@
       "root": "backend",
       "framework": "fastapi",
       "entrypoint": "app/main.py",
-      "functions": { "**/*.py": { "maxDuration": 60 } }
+      "functions": {
+        "**/*.py": {
+          "maxDuration": 300
+        }
+      }
     },
     "frontend": {
       "root": "frontend",
-      "framework": "nextjs",
-      "bindings": [
-        {
-          "type": "service",
-          "service": "backend",
-          "format": "url",
-          "env": "BACKEND_URL"
-        }
-      ]
+      "framework": "nextjs"
     }
   },
-  "crons": [{"path": "/api/v1/sources/maintenance", "schedule": "15 2 * * *"}],
+  "crons": [
+    {
+      "path": "/api/v1/sources/maintenance",
+      "schedule": "15 2 * * *"
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/(.*)",

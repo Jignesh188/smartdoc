@@ -15,7 +15,6 @@ class Collections:
     SOURCES = "sources"
     DOCUMENT_CHUNKS = "document_chunks"
     RAW_EVIDENCE = "raw_evidence"
-    INGESTION_JOBS = "ingestion_jobs"
     CHAT_SESSIONS = "chat_sessions"
     CHAT_MESSAGES = "chat_messages"
     RATE_LIMITS = "rate_limits"

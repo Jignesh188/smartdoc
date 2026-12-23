@@ -1,32 +1,38 @@
-"""Shared PDF provider budgets. Long waits belong to the durable workflow."""
-import time
-from datetime import datetime, timezone
+"""Provider error classification shared with chat."""
+class ModelError(Exception):
+    message = "The AI model is unavailable. Please try again later."
 
-from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
-
-from app.core.database import mongo_manager
-
-
-class RetryLater(Exception):
-    def __init__(self, seconds):
-        self.seconds = max(1, int(seconds))
-
-
-class BudgetWait(RetryLater):
-    """Local pacing does not count as a provider failure."""
+    def __init__(self, status=None, provider="Google Gemini"):
+        self.status_code = status
+        if status in (401, 403):
+            self.message = f"{provider} rejected the configured credentials or access permissions."
+        elif status == 404:
+            self.message = f"The configured {provider} model was not found."
+        elif status in (400, 422):
+            self.message = f"{provider} rejected the model request."
+        elif status == "config":
+            self.message = f"{provider} credentials are missing."
 
 
-async def reserve_calls(provider, limit):
-    if not limit:
-        return
-    minute = int(time.time()) // 60
-    reset = (minute + 1) * 60
-    try:
-        await mongo_manager.db.rate_limits.find_one_and_update(
-            {"_id": f"pdf:{provider}:{minute}", "count": {"$lt": limit}},
-            {"$inc": {"count": 1}, "$setOnInsert": {"expires_at": datetime.fromtimestamp(reset + 60, timezone.utc)}},
-            upsert=True, return_document=ReturnDocument.AFTER,
-        )
-    except DuplicateKeyError:
-        raise BudgetWait(reset - time.time() + 1) from None
+class ModelLimit(ModelError):
+    message = "Model limit reached. Please try again later."
+
+
+def hard_quota(detail):
+    return any(marker in str(detail).lower() for marker in (
+        "insufficient_quota", "quota exceeded", "quota exhausted", "billing", "payment required",
+    ))
+
+
+def model_limit(status, detail=""):
+    return str(status) in ("402", "429") or any(marker in str(detail).lower() for marker in (
+        "rate_limit_exceeded", "rate limit exceeded", "too many requests",
+        "insufficient_quota", "quota exceeded", "quota exhausted", "resource_exhausted",
+    ))
+
+
+class ModelUnavailable(Exception):
+    reason = "is temporarily unavailable"
+
+    def __init__(self, status=None):
+        self.status_code = status

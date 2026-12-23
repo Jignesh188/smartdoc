@@ -107,6 +107,8 @@ class WorkspaceOut(BaseModel):
 # ==========================================
 
 class SourceOut(BaseModel):
+    warnings: list[str] = Field(default_factory=list)
+    pending_images: int = 0
     id: str
     workspace_id: str
     user_id: str
@@ -115,18 +117,10 @@ class SourceOut(BaseModel):
     original_filename: str
     file_size_bytes: int
     page_count: int = 0
-    pages_read: int = 0
-    chunks_processed: int = 0
-    chunks_total: int = 0
-    searchable: bool = False
-    published_page: int = 0
-    retry_at: Optional[datetime] = None
+    tokens: int = 0
     detected_language: str = "en"
     status: Literal["uploading", "pending", "processing", "indexed", "failed"]
-    stage: str | None = None
-    progress_percent: int = 0
     error_message: Optional[str] = None
-    warnings: list[str] = Field(default_factory=list)
     delete_at: Optional[datetime] = None
     chunk_count: int = 0
     text_chunk_count: int = 0
@@ -136,17 +130,9 @@ class SourceOut(BaseModel):
     updated_at: datetime
 
 
-class UploadOut(BaseModel):
-    source: SourceOut
-    duplicate: bool
-
-
 class SourceOverviewOut(BaseModel):
     sources: list[SourceOut]
     more: bool
-    version: str
-    used_bytes: int
-    limit_bytes: int
 
 
 class EvidenceBase(BaseModel):
@@ -173,27 +159,6 @@ class GalleryGroupOut(BaseModel):
     source_id: str
     source_title: str
     images: list[GalleryImageOut]
-
-
-class IngestionJobOut(BaseModel):
-    id: str
-    source_id: str
-    workspace_id: str
-    stage: Literal[
-        "queued",
-        "extracting",
-        "captioning_images",
-        "chunking",
-        "embedding",
-        "upserting",
-        "completed",
-        "failed",
-    ]
-    progress_percent: int
-    message: str = ""
-    error_details: Optional[str] = None
-    started_at: datetime
-    completed_at: Optional[datetime] = None
 
 
 # ==========================================
@@ -296,4 +261,4 @@ class HealthOut(BaseModel):
     mongodb_connected: bool
     pinecone_configured: bool
     groq_configured: bool
-    nvidia_configured: bool
+    google_configured: bool

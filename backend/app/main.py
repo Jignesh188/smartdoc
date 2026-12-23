@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
+
+from pymongo.errors import AutoReconnect, ExecutionTimeout
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import auth, chat, health, sources, workspaces
+from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.database import mongo_manager
-from app.core.logger import get_logger, setup_logging
+from app.core.logger import RequestLogMiddleware, get_logger, setup_logging
 
 logger = get_logger("main")
 
@@ -23,8 +26,14 @@ async def lifespan(_: FastAPI):
         await mongo_manager.connect()
     except Exception as exc:
         logger.error("Database initialization failed: %s", type(exc).__name__)
-    yield
-    await mongo_manager.close()
+    from app.services.caption_recovery import run
+    worker = asyncio.create_task(run(), name="pdf-caption-recovery")
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        await mongo_manager.close()
     logger.info("SmartDoc Backend stopped.")
 
 
@@ -34,7 +43,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="SmartDoc Multimodal RAG API",
         version="1.0.0",
-        description="Multimodal PDF RAG backend using FastAPI, LangChain, Groq, NVIDIA Nemotron, MongoDB Atlas, and Pinecone.",
+        description="Multimodal PDF RAG backend using FastAPI, LangChain, Groq, Google Gemini vision, Google Gemini embeddings, MongoDB Atlas, and Pinecone.",
         lifespan=lifespan,
         docs_url=None if is_prod else "/docs",
         redoc_url=None if is_prod else "/redoc",
@@ -80,16 +89,16 @@ def create_app() -> FastAPI:
             route = request.scope.get("route")
             logger.error("Request failed on %s %s (%s)", request.method,
                          getattr(route, "path", "unknown"), type(exc).__name__)
+            if isinstance(exc, (AutoReconnect, ExecutionTimeout)) and request.url.path == "/api/v1/sources/upload":
+                return JSONResponse(status_code=503,
+                                    content={"detail": "Document storage is temporarily unavailable."})
             return JSONResponse(
                 status_code=500,
                 content={"detail": "An unexpected error occurred. Please try again."},
             )
 
-    app.include_router(auth.router, prefix="/api/v1")
-    app.include_router(health.router, prefix="/api/v1")
-    app.include_router(workspaces.router, prefix="/api/v1")
-    app.include_router(sources.router, prefix="/api/v1")
-    app.include_router(chat.router, prefix="/api/v1")
+    app.add_middleware(RequestLogMiddleware)
+    app.include_router(api_router)
 
     return app
 

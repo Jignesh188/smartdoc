@@ -581,7 +581,12 @@
   margin: 10px 0;
   padding: 14px;
 }
+.transfer > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .transfer .grow {
+  flex: 1 1 auto;
   min-width: 0;
 }
 .transfer b {

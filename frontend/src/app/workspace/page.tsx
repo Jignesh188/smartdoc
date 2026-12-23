@@ -1,15 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { readAnswer } from "@/lib/chatStream";
 import { Brand, studio } from "../Brand";
-import { useRouter } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Image as ImageIcon,
   MessageSquare,
-  RefreshCw,
   ArrowUp,
   BookOpen,
   Check,
@@ -19,7 +16,6 @@ import {
   FileText,
   FolderOpen,
   Layers,
-  LogOut,
   Menu,
   Paperclip,
   Search,
@@ -31,299 +27,28 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import {
-  authFetch,
-  getApiUrl,
-  logoutSession,
-  refreshSession,
-} from "@/lib/auth";
-import { ACCOUNT_QUOTA_BYTES, uploadPdf } from "@/lib/pdfUpload";
-import type {
-  ChatMessageItem,
-  ChatSessionItem,
-  ChatTurn,
-  GalleryDocumentGroup,
-  GalleryImageItem,
-  PageEvidenceItem,
-  RetrievedChunk,
-  SourceItem,
-  UserProfile,
-  WorkspaceItem,
-} from "@/types";
+import { useDeletion } from "@/features/workspace/useDeletion";
+import { WorkspaceSettings } from "@/features/workspace/WorkspaceSettings";
+import { DocumentLibrary } from "@/features/documents/DocumentLibrary";
+import { ImageGallery } from "@/features/documents/ImageGallery";
+import { SourceStatus, formatFileSize } from "@/features/documents/SourceStatus";
+import { Dialog } from "@/components/Dialog";
+import { AuthenticatedImage } from "@/components/AuthenticatedImage";
+import { useWorkspaceSession } from "@/features/session/useWorkspaceSession";
+import { useChat } from "@/features/chat/useChat";
+import { groupSessionsByDate, normalizeAiMarkdown } from "@/features/chat/format";
+import { usePdfUpload } from "@/features/documents/usePdfUpload";
+import { useSources } from "@/features/documents/useSources";
+import { UploadCard } from "@/features/documents/UploadCard";
+import { useEvidence } from "@/features/documents/useEvidence";
+import type { GalleryImageItem } from "@/types";
 
-const THINKING_STATES = [
-  "Analyzing your question...",
-  "Searching through documents...",
-  "Processing information...",
-  "Formulating response...",
-  "Reviewing sources...",
-];
-
-interface ChatUploadCard {
-  localId: string;
-  filename: string;
-  sourceId?: string;
-  transfer?: number;
-  duplicate?: boolean;
-  uploadStatus: "queued" | "uploading" | "uploaded" | "error";
-  error?: string;
-}
-
-interface QueuedUpload {
-  localId: string;
-  file: File;
-}
-
-interface EvidenceViewerState {
-  chunk: RetrievedChunk;
-  citationIndex: number;
-}
-
-function AuthenticatedImage({
-  src,
-  alt,
-  className = "",
-  style,
-}: {
-  src: string;
-  alt: string;
-  className?: string;
-  style?: React.CSSProperties;
-}) {
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    let createdUrl: string | null = null;
-    setFailed(false);
-    setObjectUrl(null);
-
-    if (
-      !src.startsWith("/api/v1/sources/images/") &&
-      !/^\/api\/v1\/sources\/src_[a-f0-9]+\/pages\/\d+\/preview$/.test(src)
-    ) {
-      setFailed(true);
-      return;
-    }
-    authFetch(`${getApiUrl()}${src}`)
-      .then((res) => {
-        if (!res.ok) throw new Error("Image fetch failed");
-        return res.blob();
-      })
-      .then((blob) => {
-        if (!active) return;
-        createdUrl = URL.createObjectURL(blob);
-        setObjectUrl(createdUrl);
-      })
-      .catch(() => {
-        if (active) setFailed(true);
-      });
-
-    return () => {
-      active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-  }, [src]);
-
-  if (failed) {
-    return (
-      <div
-        className="rounded-lg border px-3 py-4 text-xs text-center"
-        style={{
-          borderColor: "var(--line)",
-          color: "var(--ink-80)",
-          background: "var(--paper)",
-        }}
-      >
-        Image preview unavailable
-      </div>
-    );
-  }
-
-  if (!objectUrl) {
-    return (
-      <div
-        className="rounded-lg border animate-pulse flex items-center justify-center text-xs h-28"
-        style={{
-          borderColor: "var(--line)",
-          color: "var(--ink-80)",
-          background: "var(--paper)",
-        }}
-      >
-        Loading image...
-      </div>
-    );
-  }
-
-  return <img src={objectUrl} alt={alt} className={className} style={style} />;
-}
-
-async function loadChatPages<T extends { id: string }>(
-  path: string,
-  limit: number,
-  isCurrent: () => boolean,
-): Promise<T[] | null> {
-  const rows = new Map<string, T>();
-  const url = `${getApiUrl()}/api/v1/chat/${path}${path.includes("?") ? "&" : "?"}limit=${limit}`;
-  for (let offset = 0; isCurrent(); offset += limit) {
-    const res = await authFetch(`${url}&offset=${offset}`);
-    if (!res.ok) throw new Error("Could not load chat history.");
-    const page: T[] = await res.json();
-    const previousSize = rows.size;
-    for (const row of page) rows.set(row.id, row);
-    if (page.length < limit) return Array.from(rows.values());
-    if (rows.size === previousSize) throw new Error("Repeated chat page.");
-  }
-  return null;
-}
-
-function normalizeAiMarkdown(raw: string, citations: ReadonlyMap<number, RetrievedChunk>): string {
-  if (!raw) return "";
-  let text = raw
-    // Normalize full-width citation brackets like 【1】 or 【1, 3】
-    .replace(/【(\d+(?:\s*,\s*\d+)*)】/g, (_, nums: string) =>
-      nums
-        .split(",")
-        .map((n) => `[${n.trim()}]`)
-        .join(" "),
-    )
-    // Expand comma-separated numeric citations like [1, 2] -> [1] [2]
-    .replace(/\[(\d+(?:\s*,\s*\d+)+)\]/g, (_, nums: string) =>
-      nums
-        .split(",")
-        .map((n) => `[${n.trim()}]`)
-        .join(" "),
-    )
-    // Unescape accidental markdown escapes
-    .replace(/\\([*_#])/g, "$1")
-    // Fix spaces inside bold/underline markers like ** text ** -> **text**
-    .replace(/\*\*\s+([^\n*]+?)\s+\*\*/g, "**$1**")
-    .replace(/__\s+([^\n_]+?)\s+__/g, "__$1__");
-
-  if (citations.size > 0) {
-    text = text.replace(/\[(\d+)\](?!\()/g, (match, numStr: string) => {
-      const n = Number(numStr);
-      if (citations.has(n)) {
-        return `[${n}](#cite-${n})`;
-      }
-      return match;
-    });
-  }
-  return text;
-}
-
-function groupSessionsByDate(
-  sessions: ChatSessionItem[],
-): { label: string; items: ChatSessionItem[] }[] {
-  const now = new Date();
-  const startOfToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-  ).getTime();
-  const startOfYesterday = startOfToday - 86400000;
-  const startOfLast7Days = startOfToday - 7 * 86400000;
-
-  const groups: Record<string, ChatSessionItem[]> = {
-    Today: [],
-    Yesterday: [],
-    "Previous 7 Days": [],
-    Older: [],
-  };
-
-  for (const s of sessions) {
-    const ts = new Date(s.updated_at || s.created_at).getTime();
-    if (ts >= startOfToday) groups.Today.push(s);
-    else if (ts >= startOfYesterday) groups.Yesterday.push(s);
-    else if (ts >= startOfLast7Days) groups["Previous 7 Days"].push(s);
-    else groups.Older.push(s);
-  }
-
-  return Object.entries(groups)
-    .filter(([, items]) => items.length > 0)
-    .map(([label, items]) => ({ label, items }));
-}
-
-function pdfProgress(source: SourceItem) {
-  if (source.retry_at)
-    return `Retry scheduled for ${new Date(source.retry_at).toLocaleTimeString()}`;
-  if (source.stage === "embedding" && source.chunks_total) {
-    return `Indexing ${(source.chunks_processed ?? 0).toLocaleString()} of ${source.chunks_total.toLocaleString()} chunks · ${source.progress_percent}%`;
-  }
-  if (source.page_count)
-    return `Read ${(source.pages_read ?? 0).toLocaleString()} of ${source.page_count.toLocaleString()} pages`;
-  return "Reading PDF…";
-}
-
-function Dialog({
-  label,
-  close,
-  children,
-  wide = false,
-  destructive = false,
-}: {
-  label: string;
-  close: () => void;
-  children: React.ReactNode;
-  wide?: boolean;
-  destructive?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (!el.open) el.showModal();
-    return () => {
-      if (el.open) el.close();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      aria-label={label}
-      className={wide ? "wide" : destructive ? "confirmDelete" : ""}
-      onCancel={(e) => {
-        e.preventDefault();
-        close();
-      }}
-      onClick={(e) => {
-        if (e.target === ref.current) close();
-      }}
-    >
-      <div>
-        <header className="row">
-          {destructive && <span className="deleteIcon"><Trash2 aria-hidden="true" /></span>}
-          <h3>{label}</h3>
-          <button aria-label="Close" onClick={close}>
-            <X />
-          </button>
-        </header>
-        {children}
-      </div>
-    </dialog>
-  );
-}
-const size = (s: SourceItem) => (s.file_size_bytes / 1048576).toFixed(2) + " MB";
-const status = (s: SourceItem) =>
-  s.status === "indexed"
-    ? "Ready"
-    : s.status === "failed"
-      ? "Failed"
-      : s.status === "processing"
-        ? "Processing"
-        : "Queued";
 export default function WorkspacePage() {
-  const evidenceRequest = useRef(0),
-    sessionRequest = useRef(0);
   const [search, setSearch] = useState<string | null>(null);
-  const [filter, setFilter] = useState("All"),
-    [sort, setSort] = useState("Upload date");
   const [detail, setDetail] = useState(""),
     [page, setPage] = useState(1);
   const [tab, setTab] = useState("All"),
     [zoom, setZoom] = useState(1);
-  const [galleryFilter, setGalleryFilter] = useState("");
   const [copied, setCopied] = useState("");
   const [shortcutLabel, setShortcutLabel] = useState("Ctrl+K");
   useEffect(() => {
@@ -345,54 +70,11 @@ export default function WorkspacePage() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  const router = useRouter();
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [workspace, setWorkspace] = useState<WorkspaceItem | null>(null);
-  const [authChecking, setAuthChecking] = useState(true);
-  const [authError, setAuthError] = useState(false);
-
-  const [sources, setSources] = useState<SourceItem[]>([]);
-  const [quota, setQuota] = useState({ used_bytes: 0, limit_bytes: ACCOUNT_QUOTA_BYTES });
-  const refreshing = useRef(false);
-  const refreshAgain = useRef(false);
-  const sourceVersion = useRef("");
-  const quietPolls = useRef(0);
-  const [refreshFailed, setRefreshFailed] = useState(false);
-  const [uploadQueue, setUploadQueue] = useState<QueuedUpload[]>([]);
-  const [chatUploads, setChatUploads] = useState<ChatUploadCard[]>([]);
-  const [uploadingCount, setUploadingCount] = useState(0);
-  const [pendingDelete, setPendingDelete] = useState<{
-    id: string; title: string; kind: "conversation" | "document";
-  } | null>(null);
-  const [deleteError, setDeleteError] = useState("");
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-
-  const [question, setQuestion] = useState("");
-  const [topK, setTopK] = useState(6);
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [asking, setAsking] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [thinkingState, setThinkingState] = useState(0);
-
-  // Chat history (synced with MongoDB)
-  const [chatSessions, setChatSessions] = useState<ChatSessionItem[]>([]);
-  const [historyFailed, setHistoryFailed] = useState(false);
-  const [loadingMessages, setLoadingMessages] = useState(false);
-  const [evidenceViewer, setEvidenceViewer] =
-    useState<EvidenceViewerState | null>(null);
-  const [pageEvidence, setPageEvidence] = useState<PageEvidenceItem[]>([]);
-  const [loadingPageEvidence, setLoadingPageEvidence] = useState(false);
-
   // Sidebar view & Extracted Images Gallery
   const [activeView, setActiveView] = useState<
     "chat" | "images" | "documents" | "settings"
   >("chat");
-  const [galleryGroups, setGalleryGroups] = useState<GalleryDocumentGroup[]>(
-    [],
-  );
-  const [loadingGallery, setLoadingGallery] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{
     item: GalleryImageItem;
     indexInDoc: number;
@@ -404,139 +86,31 @@ export default function WorkspacePage() {
   const activeRequest = useRef<AbortController | null>(null);
   useEffect(() => () => activeRequest.current?.abort(), []);
 
-  const handleLogout = useCallback(async () => {
-    activeRequest.current?.abort();
-    activeRequest.current = null;
-    setAuthChecking(true);
-    const confirmed = await logoutSession();
-    router.replace(confirmed ? "/login" : "/login?logout=unconfirmed");
-  }, [router]);
-
-  const sessionListRequest = useRef(0);
-  const fetchSessions = useCallback(async () => {
-    if (!workspace) return;
-    const revision = ++sessionListRequest.current;
-    try {
-      const sessions = await loadChatPages<ChatSessionItem>(
-        `sessions?workspace_id=${workspace.id}`,
-        100,
-        () => revision === sessionListRequest.current,
-      );
-      if (sessions && revision === sessionListRequest.current) setChatSessions(sessions);
-    } catch {
-      // Preserve the previous list during a temporary outage.
-    }
-  }, [workspace]);
-
-  const handleNewChat = useCallback(() => {
-    activeRequest.current?.abort();
-    activeRequest.current = null;
+  const { user, workspace, authChecking, authError, handleLogout } = useWorkspaceSession(activeRequest);
+  const showChat = useCallback(() => {
     setActiveView("chat");
-    sessionRequest.current++;
-    setHistoryFailed(false);
-    setAsking(false);
-    setLoadingMessages(false);
-    setTurns([]);
-    setSessionId(null);
-    setQuestion("");
     setIsSidebarOpen(false);
   }, []);
+  const {
+    sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, question, setQuestion,
+    topK, setTopK, asking, historyFailed, loadingMessages, thinkingLabel, removeSession,
+    removeEvidence, getRevision,
+  } = useChat(workspace, activeRequest, showChat);
+  const { sources, refreshFailed, fetchSources, updateSource, removeSource } = useSources(workspace);
+  const {
+    receipt, sending, uploadError, setUploadError, handleFileUpload,
+    forgetUpload, dismissUpload,
+  } = usePdfUpload(workspace, showChat, updateSource);
 
-  const loadSession = useCallback(async (session: ChatSessionItem) => {
-    activeRequest.current?.abort();
-    activeRequest.current = null;
-    setActiveView("chat");
-    setSessionId(session.id);
-    setIsSidebarOpen(false);
-    const revision = ++sessionRequest.current;
-    setAsking(false);
-    setHistoryFailed(false);
-    setTurns([]);
-    setLoadingMessages(true);
-    try {
-      const messages = await loadChatPages<ChatMessageItem>(
-        `sessions/${session.id}/messages`,
-        200,
-        () => revision === sessionRequest.current,
-      );
-      if (messages && revision === sessionRequest.current) setTurns(messages);
-    } catch {
-      if (revision === sessionRequest.current) setHistoryFailed(true);
-    } finally {
-      if (revision === sessionRequest.current) setLoadingMessages(false);
-    }
-  }, []);
-
-  const openEvidenceViewer = useCallback(
-    async (chunk: RetrievedChunk, citationIndex: number) => {
-      const revision = ++evidenceRequest.current;
-      setTab("All");
-      setZoom(1);
-      setEvidenceViewer({ chunk, citationIndex });
-      setPageEvidence([]);
-      if (!chunk.source_id || !chunk.page_number) return;
-
-      setLoadingPageEvidence(true);
-      try {
-        const items: PageEvidenceItem[] = [];
-        const url = `${getApiUrl()}/api/v1/sources/${chunk.source_id}/pages/${chunk.page_number}/evidence`;
-        while (revision === evidenceRequest.current) {
-          const res = await authFetch(`${url}?limit=200&offset=${items.length}`);
-          if (!res.ok) return;
-          const page: PageEvidenceItem[] = await res.json();
-          items.push(...page);
-          if (page.length < 200) break;
-        }
-        if (revision === evidenceRequest.current) setPageEvidence(items);
-      } catch {
-        // Fallback to chunk's own content if page fetch fails
-      } finally {
-        if (revision === evidenceRequest.current) setLoadingPageEvidence(false);
-      }
-    },
-    [],
-  );
-
-  const fetchGallery = useCallback(async () => {
-    if (!workspace) return;
-    setLoadingGallery(true);
-    try {
-      const groups = new Map<string, GalleryDocumentGroup>();
-      const url = `${getApiUrl()}/api/v1/sources/images/gallery?workspace_id=${workspace.id}`;
-      for (let offset = 0; ; offset += 200) {
-        const res = await authFetch(`${url}&limit=200&offset=${offset}`);
-        if (!res.ok) return;
-        const page: GalleryDocumentGroup[] = await res.json();
-        let count = 0;
-        for (const group of page) {
-          count += group.images.length;
-          const previous = groups.get(group.source_id);
-          if (previous) previous.images.push(...group.images);
-          else groups.set(group.source_id, group);
-        }
-        if (count < 200) break;
-      }
-      setGalleryGroups(Array.from(groups.values()));
-    } catch {
-      // Backend unreachable
-    } finally {
-      setLoadingGallery(false);
-    }
-  }, [workspace]);
+  const { evidenceViewer, setEvidenceViewer, pageEvidence, loadingPageEvidence,
+    galleryGroups, setGalleryGroups, loadingGallery, fetchGallery, openEvidenceViewer,
+  } = useEvidence(workspace, setTab, setZoom, setUploadError);
 
   const openImagesView = useCallback(() => {
     setActiveView("images");
     setIsSidebarOpen(false);
     fetchGallery();
   }, [fetchGallery]);
-
-  useEffect(() => {
-    if (!asking) return;
-    const interval = setInterval(() => {
-      setThinkingState((prev) => (prev + 1) % THINKING_STATES.length);
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [asking]);
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -546,174 +120,6 @@ export default function WorkspacePage() {
   }, [question]);
 
   useEffect(() => {
-    const endSession = () => {
-      activeRequest.current?.abort();
-      activeRequest.current = null;
-      setAuthChecking(true);
-      router.replace("/login");
-    };
-    const controller = new AbortController();
-    const { signal } = controller;
-    let lastRefresh = 0;
-    const refreshIfDue = () => {
-      if (!document.hidden && Date.now() - lastRefresh >= 30 * 60 * 1000) {
-        lastRefresh = Date.now();
-        void refreshSession();
-      }
-    };
-    let refreshTimer: ReturnType<typeof setInterval> | null = null;
-    window.addEventListener("smartdoc-session-ended", endSession);
-    const init = async () => {
-      try {
-        const me = await authFetch(`${getApiUrl()}/api/v1/auth/me`, { signal });
-        if (me.status === 401 || me.status === 403) return;
-        if (!me.ok) throw new Error();
-        const profile: UserProfile = await me.json();
-        const ws = await authFetch(`${getApiUrl()}/api/v1/workspaces`, {
-          signal,
-        });
-        if (ws.status === 401 || ws.status === 403) return;
-        if (!ws.ok) throw new Error();
-        const list: WorkspaceItem[] = await ws.json();
-        if (!list.length) throw new Error();
-        if (!signal.aborted) {
-          setUser(profile);
-          setWorkspace(list[0]);
-          setAuthChecking(false);
-          refreshIfDue();
-          document.addEventListener("visibilitychange", refreshIfDue);
-          refreshTimer = setInterval(refreshIfDue, 60 * 1000);
-        }
-      } catch {
-        if (!signal.aborted) setAuthError(true);
-      }
-    };
-    init();
-    return () => {
-      controller.abort();
-      if (refreshTimer) clearInterval(refreshTimer);
-      document.removeEventListener("visibilitychange", refreshIfDue);
-      window.removeEventListener("smartdoc-session-ended", endSession);
-    };
-  }, [router]);
-
-  const fetchSources = useCallback(async () => {
-    if (!workspace) return;
-    if (refreshing.current) {
-      refreshAgain.current = true;
-      return;
-    }
-    refreshing.current = true;
-    try {
-      do {
-        refreshAgain.current = false;
-        const list: SourceItem[] = [];
-        const endpoint = `${getApiUrl()}/api/v1/sources/overview?workspace_id=${workspace.id}`;
-        let nextVersion = "";
-        for (let offset = 0; ; offset += 200) {
-          const version = offset
-            ? ""
-            : encodeURIComponent(sourceVersion.current);
-          const res = await authFetch(
-            `${endpoint}&offset=${offset}&version=${version}`,
-            {
-              signal: AbortSignal.timeout(15000),
-            },
-          );
-          if (res.status === 401 || res.status === 403) return;
-          if (!res.ok) throw new Error();
-          if (res.status === 204) {
-            quietPolls.current++;
-            setRefreshFailed(false);
-            break;
-          }
-          const page = await res.json();
-          if (!offset) nextVersion = page.version;
-          list.push(...page.sources);
-          setQuota({
-            used_bytes: page.used_bytes,
-            limit_bytes: page.limit_bytes,
-          });
-          if (!page.more) break;
-        }
-        if (!nextVersion) continue;
-        sourceVersion.current = nextVersion;
-        quietPolls.current = 0;
-        const byId = new Map(list.map((source) => [source.id, source]));
-        setSources(Array.from(byId.values()));
-        if (!refreshAgain.current) {
-          setChatUploads((cards) =>
-            cards.filter((card) => !card.sourceId || byId.has(card.sourceId)),
-          );
-        }
-        setRefreshFailed(false);
-      } while (refreshAgain.current);
-    } catch {
-      setRefreshFailed(true);
-    } finally {
-      refreshing.current = false;
-    }
-  }, [workspace]);
-
-  useEffect(() => {
-    fetchSources();
-    fetchSessions();
-  }, [fetchSources, fetchSessions]);
-
-  const hasActiveSources = sources.some(
-    (s) =>
-      s.status === "uploading" ||
-      s.status === "pending" ||
-      s.status === "processing",
-  );
-
-  // Keep the quota and completed upload cards current in a tab left open overnight.
-  useEffect(() => {
-    if (hasActiveSources || refreshFailed) return;
-    const deadline = sources.reduce(
-      (earliest, source) =>
-        source.delete_at
-          ? Math.min(earliest, Date.parse(source.delete_at))
-          : earliest,
-      Infinity,
-    );
-    if (!Number.isFinite(deadline)) return;
-    const timer = setTimeout(
-      fetchSources,
-      Math.min(2147483647, Math.max(30000, deadline - Date.now() + 1000)),
-    );
-    return () => clearTimeout(timer);
-  }, [sources, hasActiveSources, refreshFailed, fetchSources]);
-
-  useEffect(() => {
-    if (!hasActiveSources && !refreshFailed) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      if (!document.hidden) await fetchSources();
-      if (!stopped)
-        timer = setTimeout(
-          poll,
-          refreshFailed || quietPolls.current >= 2 ? 10000 : 3000,
-        );
-    };
-    timer = setTimeout(poll, refreshFailed ? 10000 : 3000);
-    const onVis = () => {
-      if (!document.hidden) fetchSources();
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, [hasActiveSources, refreshFailed, fetchSources]);
-
-  useEffect(() => {
-    if (activeView === "documents") fetchSources();
-  }, [activeView, fetchSources]);
-
-  useEffect(() => {
     if (turns.at(-1)?.streaming) {
       chatEndRef.current?.scrollIntoView({ behavior: "instant", block: "end" });
     } else if (turns.length > 0 && chatEndRef.current) {
@@ -721,258 +127,15 @@ export default function WorkspacePage() {
     }
   }, [turns]);
 
-  const processUploadQueue = useCallback(async () => {
-    if (!workspace || uploadingCount >= 1 || uploadQueue.length === 0) return;
-
-    const item = uploadQueue[0];
-    setUploadQueue((prev) => prev.slice(1));
-    setUploadingCount((prev) => prev + 1);
-    setChatUploads((prev) =>
-      prev.map((c) =>
-        c.localId === item.localId ? { ...c, uploadStatus: "uploading" } : c,
-      ),
-    );
-
-    try {
-      const { source, duplicate } = await uploadPdf(
-        item.file,
-        workspace.id,
-        (transfer) => {
-          setChatUploads((prev) =>
-            prev.map((c) =>
-              c.localId === item.localId ? { ...c, transfer } : c,
-            ),
-          );
-        },
-      );
-      sourceVersion.current = "";
-      setSources((prev) => [source, ...prev.filter((s) => s.id !== source.id)]);
-      setChatUploads((prev) =>
-        prev.map((c) =>
-          c.localId === item.localId
-            ? { ...c, uploadStatus: "uploaded", sourceId: source.id, duplicate }
-            : c,
-        ),
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Upload failed";
-      setUploadError(msg);
-      setChatUploads((prev) =>
-        prev.map((c) =>
-          c.localId === item.localId
-            ? { ...c, uploadStatus: "error", error: msg }
-            : c,
-        ),
-      );
-    } finally {
-      void fetchSources();
-      setUploadingCount((prev) => prev - 1);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  }, [workspace, uploadQueue, uploadingCount, fetchSources]);
-
-  useEffect(() => {
-    processUploadQueue();
-  }, [uploadQueue, uploadingCount, processUploadQueue]);
-
-  const enqueuePdfFiles = useCallback((files: File[]) => {
-    const newItems: QueuedUpload[] = files.map((file, idx) => ({
-      localId: `upl_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
-      file,
-    }));
-    setChatUploads((prev) => [
-      ...prev,
-      ...newItems.map((i) => ({
-        localId: i.localId,
-        filename: i.file.name,
-        uploadStatus: "queued" as const,
-      })),
-    ]);
-    setUploadQueue((prev) => [...prev, ...newItems]);
-  }, []);
-
-  const handleFileUpload = useCallback(
-    (files: FileList | null) => {
-      if (!files || files.length === 0) return;
-      setUploadError(null);
-      const allFiles = Array.from(files);
-      const pdfFiles = allFiles.filter(
-        (f) =>
-          f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"),
-      );
-      if (pdfFiles.length < allFiles.length) {
-        const errMsg = "Only PDF files are supported.";
-        setUploadError(errMsg);
-        setChatUploads((prev) => [
-          ...prev,
-          {
-            localId: `err_${Date.now()}`,
-            filename:
-              allFiles.find((f) => !pdfFiles.includes(f))?.name ||
-              "Unsupported file",
-            uploadStatus: "error",
-            error: errMsg,
-          },
-        ]);
-      }
-      if (pdfFiles.length > 0) {
-        enqueuePdfFiles(pdfFiles);
-      }
-    },
-    [enqueuePdfFiles],
-  );
-
-  // Handle paste
-  useEffect(() => {
-    const handlePaste = (e: ClipboardEvent) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-
-      const files: File[] = [];
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item.kind === "file") {
-          const file = item.getAsFile();
-          if (
-            file &&
-            (file.type === "application/pdf" ||
-              file.name.toLowerCase().endsWith(".pdf"))
-          ) {
-            files.push(file);
-          }
-        }
-      }
-
-      if (files.length > 0) {
-        setUploadError(null);
-        enqueuePdfFiles(files);
-        e.preventDefault();
-      }
-    };
-
-    window.addEventListener("paste", handlePaste);
-    return () => window.removeEventListener("paste", handlePaste);
-  }, [enqueuePdfFiles]);
-
-  const dismissDelete = () => {
-    if (deletingId) return;
-    setPendingDelete(null);
-    setDeleteError("");
-  };
-
-  const confirmDelete = async () => {
-    if (!pendingDelete || deletingId) return;
-    const { id, kind } = pendingDelete;
-    const revision = sessionRequest.current;
-    const path = kind === "conversation" ? "chat/sessions" : "sources";
-    setDeletingId(id);
-    setDeleteError("");
-    try {
-      const res = await authFetch(`${getApiUrl()}/api/v1/${path}/${id}`, { method: "DELETE" });
-      if (!res.ok && res.status !== 404) throw new Error();
-      if (kind === "conversation") {
-        sessionListRequest.current++;
-        setChatSessions((prev) => prev.filter((s) => s.id !== id));
-        if (sessionId === id && revision === sessionRequest.current) handleNewChat();
-      } else {
-        sourceVersion.current = "";
-        setSources((prev) => prev.filter((s) => s.id !== id));
-        setChatUploads((prev) => prev.filter((c) => c.sourceId !== id));
-        setGalleryGroups((prev) => prev.filter((g) => g.source_id !== id));
-        if (detail === id) setDetail("");
-        if (evidenceViewer?.chunk.source_id === id) setEvidenceViewer(null);
-        setTurns((prev) => prev.map((turn) => ({
-          ...turn,
-          retrieved_chunks: turn.retrieved_chunks?.filter((c) => c.source_id !== id),
-          citations: turn.citations?.filter((c) => c.source_id !== id),
-        })));
-        void fetchSources();
-      }
-      setPendingDelete(null);
-    } catch {
-      setDeleteError(`Could not delete this ${kind}. Please try again.`);
-    } finally {
-      setDeletingId(null);
-    }
-  };
-
-  const handleAsk = useCallback(
-    async (e?: React.FormEvent) => {
-      e?.preventDefault();
-      const trimmed = question.trim();
-      if (!trimmed || asking || loadingMessages || historyFailed || !workspace) return;
-
-      setAsking(true);
-      setQuestion("");
-      setThinkingState(0);
-
-      const userTurn: ChatTurn = {
-        id: `u_${Date.now()}`,
-        role: "user",
-        content: trimmed,
-      };
-      const loadingTurn: ChatTurn = {
-        id: `a_${Date.now()}`,
-        role: "assistant",
-        content: "",
-        retrieved_chunks: [],
-        isLoading: true,
-      };
-      const controller = new AbortController();
-      activeRequest.current = controller;
-      setTurns((prev) => [...prev, userTurn, loadingTurn]);
-
-      try {
-        const res = await authFetch(`${getApiUrl()}/api/v1/chat/query`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            workspace_id: workspace.id,
-            session_id: sessionId,
-            question: trimmed,
-            top_k: topK,
-          }),
-        });
-        if (res.status === 401 || res.status === 403) return;
-        const data = await readAnswer(res, (text) => {
-          if (controller.signal.aborted) return;
-          setTurns((prev) => prev.map((turn) =>
-            turn.id === loadingTurn.id ? { ...turn, content: text, isLoading: false, streaming: true } : turn,
-          ));
-        });
-        if (controller.signal.aborted) return;
-        void fetchSessions();
-        setSessionId(data.session_id);
-
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.id === loadingTurn.id ? data.assistant_message : t,
-          ),
-        );
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.id === loadingTurn.id
-              ? {
-                  id: `err_${Date.now()}`,
-                  role: "assistant",
-                  content: `Error: ${err instanceof Error ? err.message : "Query failed"}`,
-                  isLoading: false,
-                }
-              : t,
-          ),
-        );
-      } finally {
-        if (activeRequest.current === controller) {
-          activeRequest.current = null;
-          setAsking(false);
-        }
-      }
-    },
-    [question, asking, loadingMessages, historyFailed, workspace, sessionId, topK, fetchSessions],
-  );
+  const { pendingDelete, setPendingDelete, deleteError, deletingId, dismissDelete, confirmDelete } =
+    useDeletion(getRevision, removeSession, (id) => {
+      forgetUpload(id);
+      removeSource(id);
+      removeEvidence(id);
+      setGalleryGroups((groups) => groups.filter((group) => group.source_id !== id));
+      if (detail === id) setDetail("");
+      if (evidenceViewer?.chunk.source_id === id) setEvidenceViewer(null);
+    });
 
   if (authChecking)
     return (
@@ -992,20 +155,10 @@ export default function WorkspacePage() {
   const matches = chatSessions.filter((s) =>
     s.title.toLowerCase().includes(search?.trim().toLowerCase() || ""),
   );
-  const docs = sources
-    .filter((s) => filter === "All" || status(s) === filter)
-    .sort((a, b) =>
-      sort === "Name"
-        ? a.title.localeCompare(b.title)
-        : sort === "File size"
-          ? b.file_size_bytes - a.file_size_bytes
-          : 0,
-    );
   function navigate(view: typeof activeView) {
     setIsSidebarOpen(false);
     setEvidenceViewer(null);
     if (view === "images") {
-      setGalleryFilter("");
       openImagesView();
     } else setActiveView(view);
   }
@@ -1023,8 +176,9 @@ export default function WorkspacePage() {
     setLightboxImage(null);
     setEvidenceViewer(null);
   }
+  const uploadBusy = !!sending;
   function upload() {
-    fileInputRef.current?.click();
+    if (!uploadBusy) fileInputRef.current?.click();
   }
   async function copy(value: string, key: string) {
     try {
@@ -1062,71 +216,18 @@ export default function WorkspacePage() {
     </>
   );
   const uploadButton = (
-    <button className="primary" onClick={upload}>
+    <button className="primary" disabled={uploadBusy} onClick={upload}>
       <Upload />
       Upload PDF
     </button>
   );
   const usage = (
     <p className="meta">
-      PDF up to 4.5 MB each · {(quota.used_bytes / 1048576).toFixed(2)} of{" "}
-      {quota.limit_bytes / 1048576} MB used · Auto-delete after 7 days
+      One PDF up to 4.5 MB · Auto-delete after 7 days
     </p>
   );
-  function state(s: SourceItem) {
-    return (
-      <div>
-        <span className={"tag " + s.status}>{status(s)}</span>
-        {status(s) === "Processing" && (
-          <>
-            <progress value={s.progress_percent || undefined} max={100} />
-            <small>
-              {pdfProgress(s)}
-              {s.searchable
-                ? " · Searchable through page " + s.published_page
-                : ""}
-            </small>
-          </>
-        )}
-        {s.error_message && <small className="error">{s.error_message}</small>}
-      </div>
-    );
-  }
   const transfers = (
-    <div aria-live="polite">
-      {chatUploads.map((c) => {
-        const s = sources.find((x) => x.id === c.sourceId);
-        if (!s && c.uploadStatus === "uploaded") return null;
-        return (
-          <div className="card transfer row" key={c.localId}>
-            <FileText />
-            <div className="grow">
-              <b>{c.filename}</b>
-              {c.duplicate && <small>Already uploaded</small>}
-              {s ? (
-                state(s)
-              ) : (
-                <small>
-                  {c.error ||
-                    (c.uploadStatus === "queued" ? "Queued" : "Uploading…")}
-                </small>
-              )}
-            </div>
-            {s && <button onClick={() => inspect(s.id)}>Details</button>}
-            {["uploaded", "error"].includes(c.uploadStatus) && (
-              <button
-                aria-label="Dismiss"
-                onClick={() =>
-                  setChatUploads((prev) => prev.filter((x) => x !== c))
-                }
-              >
-                <X />
-              </button>
-            )}
-          </div>
-        );
-      })}
-    </div>
+    <UploadCard receipt={receipt ? sources.find(source => source.id === receipt.id) ?? receipt : null} sending={sending} onDismiss={dismissUpload} />
   );
   const preview = (id: string, n: number) => (
     <div className="preview">
@@ -1178,7 +279,7 @@ export default function WorkspacePage() {
           placeholder="Ask anything about your documents…"
         />
         <div className="row">
-          <button type="button" onClick={upload}>
+          <button type="button" disabled={uploadBusy} onClick={upload}>
             <Paperclip />
             Attach PDF
           </button>
@@ -1210,8 +311,8 @@ export default function WorkspacePage() {
       <input
         hidden
         ref={fileInputRef}
+        disabled={uploadBusy}
         type="file"
-        multiple
         accept="application/pdf,.pdf"
         onChange={(e) => {
           handleFileUpload(e.target.files);
@@ -1237,6 +338,9 @@ export default function WorkspacePage() {
         </button>
         <nav>{nav}</nav>
         <div className="history">
+          {sessionListFailed && (
+            <button onClick={fetchSessions}>Retry loading chats</button>
+          )}
           {groupSessionsByDate(chatSessions).map((g) => (
             <section key={g.label}>
               <small>{g.label}</small>
@@ -1302,7 +406,7 @@ export default function WorkspacePage() {
             <button
               onClick={() => {
                 setUploadError(null);
-                void fetchSources();
+                if (!uploadError) void fetchSources();
               }}
             >
               {uploadError ? "Dismiss" : "Retry"}
@@ -1358,7 +462,7 @@ export default function WorkspacePage() {
                         {t.streaming ? (
                           <div className="streamText" aria-busy="true">{t.content}</div>
                         ) : t.isLoading ? (
-                          <p role="status">{THINKING_STATES[thinkingState]}</p>
+                          <p role="status">{thinkingLabel}</p>
                         ) : (
                           <>
                             <div className="reading">
@@ -1457,195 +561,20 @@ export default function WorkspacePage() {
         )}
 
         {activeView === "documents" && (
-          <section className="library">
-            <h1>My Documents</h1>
-            <p>Manage the documents available to your AI workspace.</p>
-            <div className="card drop">
-              <div>
-                <b>Drop PDFs here or paste from your clipboard</b>
-                {usage}
-              </div>
-              {uploadButton}
-            </div>
-            {chatUploads.some((c) => !c.sourceId) && transfers}
-            <div className="row filters">
-              <div className="chips">
-                {["All", "Ready", "Processing", "Queued", "Failed"].map((x) => (
-                  <button
-                    key={x}
-                    className={filter === x ? "chosen" : ""}
-                    onClick={() => setFilter(x)}
-                  >
-                    {x}
-                  </button>
-                ))}
-              </div>
-              <select
-                aria-label="Sort documents"
-                value={sort}
-                onChange={(e) => setSort(e.target.value)}
-              >
-                {["Upload date", "Name", "File size"].map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </select>
-            </div>
-            <div className="card records">
-              <div className="record headings">
-                <span>Document name</span>
-                <span>File size</span>
-                <span>Pages</span>
-                <span>Uploaded</span>
-                <span>Status</span>
-                <span>Actions</span>
-              </div>
-              {!docs.length && <p className="center">No documents here yet.</p>}
-              {docs.map((s) => (
-                <div className="record" key={s.id}>
-                  <strong>
-                    <FileText />
-                    {s.title}
-                  </strong>
-                  <span>{size(s)}</span>
-                  <span>
-                    {s.page_count || "—"} <span className="mobile">pages</span>
-                  </span>
-                  <span>{new Date(s.created_at).toLocaleDateString()}</span>
-                  {state(s)}
-                  <div className="inline">
-                    {s.status === "failed" ? (
-                      <button onClick={upload}>
-                        <RefreshCw />
-                        Re-upload
-                      </button>
-                    ) : (
-                      <button
-                        disabled={!s.searchable && s.status !== "indexed"}
-                        onClick={() => ask("In " + s.title + ", ")}
-                      >
-                        Ask
-                      </button>
-                    )}
-                    <button onClick={() => inspect(s.id)}>Details</button>
-                    <button
-                      aria-label={"Delete " + s.title}
-                      disabled={!!deletingId}
-                      onClick={() => setPendingDelete({ id: s.id, title: s.title, kind: "document" })}
-                    >
-                      <Trash2 />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
+          <DocumentLibrary sources={sources} usage={usage} uploadButton={uploadButton}
+            ask={ask} inspect={inspect} deletingId={deletingId}
+            onDelete={({id, title}) => setPendingDelete({ id, title, kind: "document" })} />
         )}
         {activeView === "images" && (
-          <section className="library">
-            <h1>Extracted Images</h1>
-            <p>Figures, charts and diagrams from your documents.</p>
-            <div className="row filters">
-              <select
-                aria-label="Filter by document"
-                value={galleryFilter}
-                onChange={(e) => setGalleryFilter(e.target.value)}
-              >
-                <option value="">All documents</option>
-                {galleryGroups.map((g) => (
-                  <option value={g.source_id} key={g.source_id}>
-                    {g.source_title}
-                  </option>
-                ))}
-              </select>
-              <button onClick={fetchGallery}>
-                <RefreshCw />
-                Refresh
-              </button>
-            </div>
-            {loadingGallery ? (
-              <p>Loading figures…</p>
-            ) : !galleryGroups.length ? (
-              <p className="card">No extracted images yet.</p>
-            ) : (
-              galleryGroups
-                .filter((g) => !galleryFilter || galleryFilter === g.source_id)
-                .map((g) => (
-                  <section key={g.source_id}>
-                    <h3>{g.source_title}</h3>
-                    <div className="gallery">
-                      {g.images.map((item, i) => (
-                        <div className="card" key={item.parent_id}>
-                          <button
-                            className="photo"
-                            onClick={() => {
-                              setZoom(1);
-                              setLightboxImage({ item, indexInDoc: i });
-                            }}
-                          >
-                            <AuthenticatedImage
-                              src={item.image_url}
-                              alt={"Expand figure " + (i + 1)}
-                            />
-                          </button>
-                          <strong>
-                            Figure {i + 1} · Page {item.page_number}
-                          </strong>
-                          <p>{item.caption || "No description available."}</p>
-                          <button
-                            onClick={() =>
-                              ask(
-                                "Explain the figure on page " +
-                                  item.page_number +
-                                  " of " +
-                                  g.source_title,
-                              )
-                            }
-                          >
-                            Ask about image
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ))
-            )}
-          </section>
+          <ImageGallery galleryGroups={galleryGroups} loadingGallery={loadingGallery}
+            fetchGallery={fetchGallery} ask={ask} onOpen={(item, indexInDoc) => {
+              setZoom(1);
+              setLightboxImage({ item, indexInDoc });
+            }} />
         )}
         {activeView === "settings" && (
-          <section className="library preferences">
-            <h1>Profile & Settings</h1>
-            <p>Account details and response preferences for this workspace.</p>
-            <div className="card">
-              <h3>Profile</h3>
-              <strong>{user?.full_name}</strong>
-              <p>{user?.email}</p>
-              <small>{workspace?.name}</small>
-            </div>
-            <div className="card">
-              <h3>AI & reading preferences</h3>
-              <p>These settings apply to this visit.</p>
-              <label>
-                Evidence results
-                <select
-                  value={topK}
-                  onChange={(e) => setTopK(Number(e.target.value))}
-                >
-                  {[3, 6, 8].map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="card">
-              <h3>Document storage</h3>
-              {usage}
-              <progress value={quota.used_bytes} max={quota.limit_bytes} />
-            </div>
-            <button className="outlined" onClick={handleLogout}>
-              <LogOut />
-              Sign out
-            </button>
-          </section>
+          <WorkspaceSettings user={user} workspace={workspace} topK={topK}
+            setTopK={setTopK} handleLogout={handleLogout} usage={usage} />
         )}
         <nav className="mobile tabs">{nav}</nav>
       </main>
@@ -1794,18 +723,18 @@ export default function WorkspacePage() {
       {selected && (
         <Dialog wide label={selected.title} close={() => setDetail("")}>
           <small>
-            {size(selected)} · {selected.page_count} pages ·{" "}
+            {formatFileSize(selected)} · {selected.page_count} pages ·{" "}
             {selected.detected_language.toUpperCase()} · {selected.chunk_count}{" "}
             indexed chunks
           </small>
-          {state(selected)}
+          <SourceStatus source={selected} />
           {selected.warnings?.map((w) => (
             <p key={w}>{w}</p>
           ))}
           <div className="row controls">
             <button
               className="primary"
-              disabled={!selected.searchable && selected.status !== "indexed"}
+              disabled={selected.status !== "indexed"}
               onClick={() => ask("In " + selected.title + ", ")}
             >
               Ask questions
@@ -1821,14 +750,14 @@ export default function WorkspacePage() {
           <p>
             {selected.text_chunk_count} text chunks ·{" "}
             {selected.table_chunk_count} table chunks ·{" "}
-            {selected.image_chunk_count} indexed images
+            {selected.image_chunk_count} image chunks
           </p>
           {selected.delete_at && (
             <small>
               Auto-deletes {new Date(selected.delete_at).toLocaleString()}
             </small>
           )}
-          {!!selected.page_count && selected.status !== "failed" && (
+          {!!selected.page_count && selected.status === "indexed" && (
             <>
               <div className="row controls">
                 <div className="inline">

@@ -10,11 +10,12 @@ export default function LandingPage() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`${getApiUrl()}/api/v1/auth/me`, {
+    fetch(`${getApiUrl()}/api/v1/auth/session`, {
       credentials: "include",
     })
-      .then((res) => {
-        if (!cancelled) setIsLoggedIn(res.ok);
+      .then(async (res) => {
+        const signedIn = res.ok && (await res.json()).authenticated === true;
+        if (!cancelled) setIsLoggedIn(signedIn);
       })
       .catch(() => {
         if (!cancelled) setIsLoggedIn(false);
@@ -229,7 +230,7 @@ export default function LandingPage() {
 
       <details id="faq" className="mx-6 mb-10 border-t py-5" style={{borderColor:"var(--line)"}}>
         <summary className="cursor-pointer font-medium">Which PDFs can I upload?</summary>
-        <p className="mt-3 max-w-2xl">Upload PDFs up to 4.5 MB each, with 20 MB across your account. There’s no page count limit. Documents and extracted evidence expire after seven days. Open a citation to check the original page.</p>
+        <p className="mt-3 max-w-2xl">Upload PDFs up to 4.5 MB each. There’s no page count limit. Documents and extracted evidence expire after seven days. Open a citation to check the original page.</p>
       </details>
       {/* Footer */}
       <footer

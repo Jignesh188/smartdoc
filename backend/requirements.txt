@@ -4,8 +4,6 @@ pydantic==2.14.4
 pydantic-settings==2.16.4
 python-dotenv==1.2.4
 
-# Private PDF storage
-
 # MongoDB Atlas (Async)
 motor==3.7.1
 pymongo==4.20.3
@@ -18,8 +16,7 @@ langchain-core==1.9.5
 langchain-groq==1.2.1
 langchain-text-splitters==1.2.0
 
-# NVIDIA NIM Embeddings (OpenAI-compatible client) & HTTP
-openai==3.69.1
+# Google Gemini REST API
 httpx==0.29.0
 
 # Multimodal PDF Parsing (Text, Tables, Images)

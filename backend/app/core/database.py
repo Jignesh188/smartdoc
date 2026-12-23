@@ -75,6 +75,9 @@ class MongoManager:
                 [("user_id", ASCENDING), ("workspace_id", ASCENDING), ("created_at", DESCENDING)],
                 name="ix_sources_user_ws_created",
             ),
+            IndexModel([("user_id", ASCENDING)], unique=True, partialFilterExpression={"busy": True},
+                       name="ux_pdf_busy_user"),
+            IndexModel([("user_id", ASCENDING), ("status", ASCENDING)]),
             IndexModel([("status", ASCENDING)], name="ix_sources_status"),
             IndexModel([("delete_at", ASCENDING)]),
             IndexModel([("status", ASCENDING), ("updated_at", ASCENDING)]),
@@ -83,19 +86,13 @@ class MongoManager:
         # Independent collections can be checked concurrently on cold starts.
         await asyncio.gather(
             db.pdf_cleanup.create_index("due"),
+            db.sources.create_index("caption_due", sparse=True),
+            db.pdf_images.create_index([("workspace_id", 1), ("image_hash", 1)],
+                                       partialFilterExpression={"caption": {"$exists": True}}),
             *(collection.create_indexes([
                 IndexModel([("source_id", ASCENDING)]),
                 IndexModel([("delete_at", ASCENDING)], expireAfterSeconds=0),
             ]) for collection in (db.pdf_parts, db.pdf_images)),
-            db.pdf_retries.create_index("delete_at", expireAfterSeconds=0),
-            db.pdf_figures.create_indexes([
-                IndexModel([("source_id", ASCENDING)]),
-                IndexModel([("delete_at", ASCENDING)], expireAfterSeconds=0),
-            ]),
-            db.pdf_stage.create_indexes([
-                IndexModel([("source_id", ASCENDING), ("index", ASCENDING)], unique=True),
-                IndexModel([("delete_at", ASCENDING)], expireAfterSeconds=0),
-            ]),
         )
 
         await db[Collections.DOCUMENT_CHUNKS].create_indexes([
@@ -116,17 +113,10 @@ class MongoManager:
 
         await db[Collections.RAW_EVIDENCE].create_indexes([
             IndexModel([("parent_id", ASCENDING)], unique=True, name="ux_raw_evidence_parent_id"),
+            IndexModel([("source_id", ASCENDING), ("page_number", ASCENDING), ("chunk_index", ASCENDING)]),
             IndexModel(
                 [("user_id", ASCENDING), ("workspace_id", ASCENDING), ("source_id", ASCENDING)],
                 name="ix_raw_evidence_user_ws_source",
-            ),
-        ])
-
-        await db[Collections.INGESTION_JOBS].create_indexes([
-            IndexModel([("source_id", ASCENDING), ("started_at", DESCENDING)], name="ix_jobs_source_started"),
-            IndexModel(
-                [("user_id", ASCENDING), ("workspace_id", ASCENDING), ("started_at", DESCENDING)],
-                name="ix_jobs_user_ws_started",
             ),
         ])
 

@@ -24,5 +24,5 @@ async def health_check() -> HealthOut:
         mongodb_connected=mongo_ok,
         pinecone_configured=pinecone_manager.is_configured(),
         groq_configured=bool(settings.GROQ_API_KEY),
-        nvidia_configured=bool(settings.NVIDIA_API_KEY),
+        google_configured=bool(settings.GOOGLE_API_KEY),
     )

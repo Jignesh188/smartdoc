@@ -25,6 +25,9 @@ class ChunkRecord:
     token_estimate: int
     extracted_links: list[str] = field(default_factory=list)
     image_hash: str = ""
+    table_id: str = ""
+    section: str = ""
+    continuation: bool = False
 
 
 def _stable_id(*parts: object) -> str:
@@ -87,8 +90,9 @@ def build_multimodal_chunks(
                         kind="text",
                         page_number=elem.page_number,
                         chunk_index=chunk_idx,
-                        text_for_embedding=piece_clean,
+                        text_for_embedding=(elem.context + "\n" if elem.context and not piece_clean.startswith(elem.context) else "") + piece_clean,
                         raw_content=piece_clean,
+                        section=elem.context,
                         language=elem.language,
                         token_estimate=max(1, len(piece_clean) // 4),
                         extracted_links=links,
@@ -100,16 +104,20 @@ def build_multimodal_chunks(
             normalized = normalize_unicode_nfc(elem.content)
             if not normalized:
                 continue
-            table_pieces = [normalized]
-            if len(normalized) > settings.CHUNK_SIZE * 2:
-                # Retain column labels on subsequent rows without duplicating
-                # the header in the first split or allowing oversized headers.
-                rows = normalized.split("\n", 2)
-                header = "\n".join(rows[:2])
-                if len(rows) == 3 and len(header) < settings.CHUNK_SIZE:
-                    table_pieces = [header + "\n" + body for body in splitter.split_text(rows[2])]
-                else:
-                    table_pieces = splitter.split_text(normalized)
+            rows = normalized.splitlines()
+            header = rows[:2]
+            group = []
+            table_pieces = []
+            length = sum(len(r)+1 for r in header)
+            for row in rows[2:]:
+                if group and length+len(row) > settings.CHUNK_SIZE:
+                    table_pieces.append("\n".join(header+group))
+                    group = []
+                    length = sum(len(r)+1 for r in header)
+                group.append(row)
+                length += len(row)+1
+            table_pieces.append("\n".join(header+group))
+            table_id = _stable_id(source_id, "table", elem.page_number, chunk_idx-page_start)
             for piece in table_pieces:
                 parent_id = _stable_id(source_id, content_hash, "table", elem.page_number, chunk_idx - page_start)
                 chunks.append(
@@ -118,8 +126,10 @@ def build_multimodal_chunks(
                         kind="table",
                         page_number=elem.page_number,
                         chunk_index=chunk_idx,
-                        text_for_embedding=f"Table (Page {elem.page_number}):\n{piece}",
+                        table_id=table_id,
+                        text_for_embedding=f"Table {elem.context}\n{piece}",
                         raw_content=piece,
+                        section=elem.context,
                         language=elem.language,
                         token_estimate=max(1, len(piece) // 4),
                         extracted_links=_links(piece, annotations),
@@ -128,21 +138,21 @@ def build_multimodal_chunks(
                 chunk_idx += 1
 
         elif elem.kind == "image":
-            caption = image_captions.get(elem.image_hash, "").strip()
-            parent_id = _stable_id(source_id, content_hash, "image", elem.page_number, elem.image_hash)
-            chunks.append(
-                ChunkRecord(
-                    parent_id=parent_id,
-                    kind="image",
-                    page_number=elem.page_number,
-                    chunk_index=chunk_idx,
-                    text_for_embedding=f"Image description (Page {elem.page_number}): {caption}" if caption else "",
-                    raw_content=caption,
-                    language=detect_language_safe(caption, default="en"),
-                    token_estimate=max(1, len(caption) // 4),
+            if elem.image_hash not in image_captions:
+                continue
+            caption = normalize_unicode_nfc(image_captions[elem.image_hash])
+            if not caption:
+                raise ValueError("Missing image caption")
+            for i, piece in enumerate(splitter.split_text(caption)):
+                parent_id = _stable_id(source_id, content_hash, "image", elem.page_number, elem.image_hash, i)
+                chunks.append(ChunkRecord(
+                    parent_id=parent_id, kind="image", page_number=elem.page_number,
+                    chunk_index=chunk_idx, section=elem.context, continuation=i > 0,
+                    text_for_embedding=f"Image description {elem.context}\n{piece}",
+                    raw_content=piece, language=detect_language_safe(piece),
+                    token_estimate=max(1, len(piece) // 4), extracted_links=_links(piece, annotations),
                     image_hash=elem.image_hash,
-                )
-            )
-            chunk_idx += 1
+                ))
+                chunk_idx += 1
 
     return chunks

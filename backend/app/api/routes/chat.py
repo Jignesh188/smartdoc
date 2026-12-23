@@ -23,6 +23,7 @@ from app.models.schemas import (
     ChatSessionUpdate,
 )
 from app.services.rag_pipeline import ChatResourceNotFound, execute_rag_query, stream_rag_query
+from app.services.pdf_limits import ModelError, ModelLimit
 from app.services.retrieval import SearchUnavailable
 
 logger = get_logger("chat")
@@ -170,6 +171,8 @@ async def _answer_events(payload: ChatQueryRequest, user_id: str):
             else:
                 event = {"type": "done", "data": part.model_dump(mode="json")}
             yield json.dumps(event, ensure_ascii=False) + "\n"
+    except ModelError as exc:
+        yield json.dumps({"type": "error", "detail": exc.message}) + "\n"
     except (ChatResourceNotFound, SearchUnavailable) as exc:
         yield json.dumps({"type": "error", "detail": str(exc)}) + "\n"
     except Exception as exc:
@@ -192,6 +195,8 @@ async def query_rag(
         )
     try:
         return await execute_rag_query(payload, user_id=current_user["_id"])
+    except ModelError as exc:
+        raise HTTPException(429 if isinstance(exc, ModelLimit) else 503, exc.message) from None
     except ChatResourceNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except SearchUnavailable as exc:

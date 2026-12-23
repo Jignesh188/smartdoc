@@ -1,0 +1,84 @@
+import { useState } from "react";
+import { RefreshCw } from "lucide-react";
+import { AuthenticatedImage } from "@/components/AuthenticatedImage";
+import type { GalleryDocumentGroup, GalleryImageItem } from "@/types";
+
+interface Props {
+  galleryGroups: GalleryDocumentGroup[];
+  loadingGallery: boolean;
+  fetchGallery: () => void;
+  ask: (text: string) => void;
+  onOpen: (item: GalleryImageItem, index: number) => void;
+}
+
+export function ImageGallery({ galleryGroups, loadingGallery, fetchGallery, ask, onOpen }: Props) {
+  const [galleryFilter, setGalleryFilter] = useState("");
+  return (
+    <section className="library">
+      <h1>Extracted Images</h1>
+      <p>Figures, charts and diagrams from your documents.</p>
+      <div className="row filters">
+        <select
+          aria-label="Filter by document"
+          value={galleryFilter}
+          onChange={(e) => setGalleryFilter(e.target.value)}
+        >
+          <option value="">All documents</option>
+          {galleryGroups.map((g) => (
+            <option value={g.source_id} key={g.source_id}>
+              {g.source_title}
+            </option>
+          ))}
+        </select>
+        <button onClick={fetchGallery}>
+          <RefreshCw />
+          Refresh
+        </button>
+      </div>
+      {loadingGallery ? (
+        <p>Loading figures…</p>
+      ) : !galleryGroups.length ? (
+        <p className="card">No extracted images yet.</p>
+      ) : (
+        galleryGroups
+          .filter((g) => !galleryFilter || galleryFilter === g.source_id)
+          .map((g) => (
+            <section key={g.source_id}>
+              <h3>{g.source_title}</h3>
+              <div className="gallery">
+                {g.images.map((item, i) => (
+                  <div className="card" key={item.parent_id}>
+                    <button
+                      className="photo"
+                      onClick={() => onOpen(item, i)}
+                    >
+                      <AuthenticatedImage
+                        src={item.image_url}
+                        alt={"Expand figure " + (i + 1)}
+                      />
+                    </button>
+                    <strong>
+                      Figure {i + 1} · Page {item.page_number}
+                    </strong>
+                    <p>{item.caption || "No description available."}</p>
+                    <button
+                      onClick={() =>
+                        ask(
+                          "Explain the figure on page " +
+                            item.page_number +
+                            " of " +
+                            g.source_title,
+                        )
+                      }
+                    >
+                      Ask about image
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))
+      )}
+    </section>
+  );
+}

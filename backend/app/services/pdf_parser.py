@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from io import BytesIO
-import shutil
-import subprocess
 import time
 from functools import lru_cache
 from typing import Any
@@ -13,11 +12,7 @@ import pymupdf as fitz
 from langdetect import DetectorFactory, LangDetectException, detect
 from PIL import Image
 
-from app.core.logger import get_logger
-
 DetectorFactory.seed = 0
-logger = get_logger("pdf_parser")
-
 
 
 @dataclass
@@ -29,19 +24,30 @@ class ExtractedElement:
     image_hash: str = ""
     language: str = "en"
     links: list[str] = field(default_factory=list)
+    context: str = ""
 
 
 @dataclass
 class ParsedPDFResult:
     page_count: int
-    next_page: int
     detected_language: str
     elements: list[ExtractedElement]
-    warnings: set[str] = field(default_factory=set)
+    skipped_renders: int = 0
+
+
+def script_language(text):
+    if re.search(r"[\u0a80-\u0aff]", text):
+        return "gu"
+    if re.search(r"[\u0900-\u097f]", text):
+        return "hi"
+    return None
 
 
 def detect_language_safe(text: str, default: str = "en") -> str:
     cleaned = text.strip()
+    script = script_language(cleaned)
+    if script:
+        return script
     if len(cleaned) < 20:
         return default
     try:
@@ -55,7 +61,7 @@ def _table_to_markdown(rows: list[list[Any]]) -> str:
         return ""
     cleaned_rows: list[list[str]] = []
     for row in rows:
-        cleaned = [str(cell).replace("\n", " ").strip() if cell is not None else "" for cell in row]
+        cleaned = [str(cell).replace("\n", " ").replace("|", "\\|").strip() if cell is not None else "" for cell in row]
         if any(cleaned):
             cleaned_rows.append(cleaned)
     if len(cleaned_rows) < 2:
@@ -65,6 +71,11 @@ def _table_to_markdown(rows: list[list[Any]]) -> str:
     if col_count < 2:
         return ""
     padded = [r + [""] * (col_count - len(r)) for r in cleaned_rows]
+    columns = [i for i in range(col_count) if any(row[i] for row in padded)]
+    if len(columns) < 2:
+        return ""
+    padded = [[row[i] for i in columns] for row in padded]
+    col_count = len(columns)
     header = "| " + " | ".join(padded[0]) + " |"
     separator = "| " + " | ".join(["---"] * col_count) + " |"
     body = ["| " + " | ".join(r) + " |" for r in padded[1:]]
@@ -83,49 +94,20 @@ class InvalidPDF(ValueError):
     """Safe diagnostic for the uploader."""
 
 
-def render(page, rect):
-    scale = min(150 / 72, 2000 / max(1, rect.width, rect.height))
+def render(page, rect, resolution=150 / 72):
+    scale = min(resolution, 2000 / max(1, rect.width, rect.height))
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=rect, colorspace=fitz.csRGB)
     return pix.tobytes("jpeg")
 
 
-@lru_cache(maxsize=1)
-def ocr_available():
-    return bool(shutil.which("tesseract"))
-
-
-def ocr(image: bytes) -> str:
-    if not ocr_available():
-        return ""
-    try:
-        result = subprocess.run(
-            ["tesseract", "stdin", "stdout", "-l", "eng+hin+guj"],
-            input=image, capture_output=True, timeout=25, check=True,
-        )
-        return result.stdout.decode("utf-8", errors="replace").strip()
-    except (subprocess.SubprocessError, OSError):
-        return ""
-
-
-def page_text(page):
-    # Reconstructing every line from sorted words is expensive for books.
-    # When blocks are already in reading order, keep MuPDF's native line breaks.
-    textpage = page.get_textpage(flags=fitz.TEXTFLAGS_TEXT)
-    blocks = textpage.extractBLOCKS()
-    if all(a[3] <= b[1] + 1 for a, b in zip(blocks, blocks[1:])):
-        return "\n".join(block[4] for block in blocks).strip()
-    return page.get_text("text", sort=True, textpage=textpage).strip()
-
-
-def parse_pdf_multimodal(pdf: bytes, source_id: str, start: int = 0, count: int = 512) -> ParsedPDFResult:
-    """Parse a bounded page range in memory. No PDF or image paths are created."""
+def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
     elements = []
-    warnings = set()
     samples = []
     assets = {}
-    image_cache = {}
-    total_images = total_text = 0
-
+    language = lru_cache(maxsize=128)(detect_language_safe)
+    deadline = time.monotonic() + 180
+    skipped_renders = total_images = total_text = 0
+    section = ""
     try:
         doc = fitz.open(stream=pdf, filetype="pdf")
     except (RuntimeError, ValueError, fitz.FileDataError) as exc:
@@ -134,109 +116,135 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str, start: int = 0, count: int 
     with doc:
         if doc.needs_pass:
             raise InvalidPDF("Remove the PDF password before uploading.")
-        page_count = len(doc)
-        if not page_count:
-            raise InvalidPDF("This PDF contains no pages.")
-        if not 0 <= start < page_count or count < 1:
-            raise InvalidPDF("Invalid PDF processing range.")
-
-        deadline = time.monotonic() + 10
-        next_page = start
-        for index in range(start, min(start + count, page_count)):
-            if index > start and (time.monotonic() >= deadline or total_text >= 3_000_000
-                                  or total_images >= 16 * 1024 * 1024 or len(assets) >= 24):
-                break
-            page = doc[index]
+        if doc.is_repaired or not len(doc):
+            raise InvalidPDF("The PDF is damaged or contains no pages.")
+        for page in doc:
+            if time.monotonic() > deadline:
+                raise TimeoutError()
             number = page.number + 1
-            next_page = index + 1
+            # Text, table and image boxes use unrotated page coordinates.
+            page.set_rotation(0)
+            links = sorted({link["uri"] for link in page.get_links()
+                            if (link.get("uri") or "").startswith(("https://", "http://"))
+                            and len(link["uri"]) <= 2048})[:50]
+            images = page.get_image_info()
+            if any(i["width"] * i["height"] > 32_000_000 for i in images):
+                raise InvalidPDF("An embedded image exceeds the decoding limit.")
+            blocks = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]
+            # Statistical detection is expensive per paragraph. Sample once per page,
+            # with explicit Indic overrides for mixed-script pages.
+            sample = " ".join(span["text"] for block in blocks[:12]
+                              for line in block.get("lines", []) for span in line["spans"])[:1000]
+            page_language = language(re.sub(r"\d+", "0", sample))
+            if page_language in ("hi", "gu"):
+                page_language = "en"
+            drawings = page.get_drawings()
+            if len(drawings) > 50000 or len(images) > 10000:
+                raise InvalidPDF("Page graphics exceed the processing budget.")
+            ordered = []
+            tables = []
+            if drawings and blocks and not (len(drawings) == 1 and len(drawings[0]["items"]) == 1
+                                            and drawings[0]["items"][0][0] == "l"):
+                try:
+                    for table in page.find_tables().tables:
+                        rows = table.extract()
+                        if table.header.external and any(table.header.names):
+                            rows.insert(0, table.header.names)
+                        md = _table_to_markdown(rows)
+                        if md:
+                            rect = fitz.Rect(table.bbox)
+                            tables.append(rect)
+                            ordered.append((rect, ExtractedElement("table", number, md,
+                                            language=script_language(md) or page_language, links=links), False))
+                except Exception:
+                    raise InvalidPDF(f"Table extraction failed on page {number}.") from None
+
+            for block in blocks:
+                lines = []
+                heading = False
+                for line in block.get("lines", []):
+                    rect = fitz.Rect(line["bbox"])
+                    if any(_overlap_ratio(rect, t) >= .65 for t in tables):
+                        continue
+                    spans = line["spans"]
+                    lines.append("".join(s["text"] for s in spans).strip())
+                    heading |= any(s["size"] >= 15 or s["flags"] & 16 for s in spans)
+                text = "\n".join(lines).strip()
+                if text:
+                    ordered.append((fitz.Rect(block["bbox"]), ExtractedElement("text", number, text,
+                                    language=script_language(text) or page_language, links=links), heading and len(text) <= 160))
+
             seen = set()
 
-            def add_image(data):
-                nonlocal total_images
-                digest = hashlib.sha256(data).hexdigest()
-                if digest in seen:
+            def add_image(rect, info=None):
+                nonlocal total_images, skipped_renders
+                rect = rect & page.rect
+                if rect.is_empty or min(rect.width, rect.height) < 2:
+                    return
+                # Clip as displayed, including masks and annotations. Keep scan detail.
+                scale = 150 / 72
+                if info:
+                    scale = max(scale, info["width"] / rect.width, info["height"] / rect.height)
+                for resolution in (scale, 1.0):
+                    try:
+                        data = render(page, rect, resolution)
+                        digest = hashlib.sha256(data).hexdigest()
+                        if digest in seen:
+                            return
+                        if digest not in assets:
+                            with Image.open(BytesIO(data)) as im:
+                                low, high = im.convert("L").getextrema()
+                                if high - low < 4:
+                                    return
+                        break
+                    except (RuntimeError, ValueError, OSError, OverflowError):
+                        continue
+                else:
+                    skipped_renders += 1
                     return
                 if digest not in assets:
                     total_images += len(data)
-                    if total_images > 96 * 1024 * 1024 or len(assets) >= 600 or len(data) > 4_000_000:
-                        raise InvalidPDF("This PDF contains too much image data. Split it into smaller PDFs.")
+                    if total_images > 64 * 1024 * 1024 or len(data) > 4_000_000:
+                        raise InvalidPDF("The decoded PDF images exceed the processing budget.")
                     assets[digest] = data
                 seen.add(digest)
-                elements.append(ExtractedElement("image", number, image_data=assets[digest], image_hash=digest))
+                ordered.append((rect, ExtractedElement("image", number, image_data=assets[digest],
+                                image_hash=digest, links=links), False))
 
-            text = page_text(page)
-            images = page.get_images(full=True)
-            if any(w * h > 32_000_000 for _, _, w, h, *_ in images):
-                raise InvalidPDF("An embedded image exceeds the processing limit.")
-            drawings = page.get_drawings()
-            if not text and not images and not drawings:
-                continue
-            if len(text) < 40 and (images or drawings):
-                scan = render(page, page.rect)
-                with Image.open(BytesIO(scan)) as im:
-                    if im.convert("L").getextrema()[0] >= 248:
-                        continue
-                recognized = ocr(scan)
-                if len(recognized) > len(text):
-                    text = recognized
-                add_image(scan)
-            links = {link["uri"] for link in page.get_links()
-                     if (link.get("uri") or "").startswith(("https://", "http://"))}
-            links = sorted(link for link in links if len(link) <= 2048)[:50]
-            if text:
-                if len(samples) < 5:
-                    samples.append(text[:1000])
-                total_text += len(text)
-                elements.append(ExtractedElement("text", number, text, language=detect_language_safe(text[:1000]), links=links))
-
-            table_rects = []
-            # A lone isolated straight rule cannot enclose cells. Keep the
-            # full detector for paths, rectangles, grids and ambiguous cases.
-            single_rule = (len(drawings) == 1 and len(drawings[0]["items"]) == 1
-                           and drawings[0]["items"][0][0] == "l")
-            if drawings and text and not single_rule:
-                try:
-                    tables = page.find_tables()
-                    for table in tables.tables:
-                        md = _table_to_markdown(table.extract())
-                        if md:
-                            total_text += len(md)
-                            table_rects.append(fitz.Rect(table.bbox))
-                            elements.append(ExtractedElement("table", number, md, language=detect_language_safe(md), links=links))
-                except Exception:
-                    warnings.add("Some tables could not be extracted.")
-                    logger.warning("Table extraction skipped source=%s page=%d", source_id, number)
-            if total_text > 5_000_000:
-                raise InvalidPDF("Too much extracted text. Split the PDF into smaller files.")
-            if seen:
-                continue  # the complete low-text page already includes the figures
             for info in images:
-                if min(info[2:4]) < 80:
-                    continue
-                if info[0] in image_cache:
-                    add_image(image_cache[info[0]])
-                    continue
-                try:
-                    raw = doc.extract_image(info[0])["image"]
-                    with Image.open(BytesIO(raw)) as im:
-                        im.thumbnail((1400, 1400))
-                        out = BytesIO()
-                        im.convert("RGB").save(out, format="JPEG", quality=85)
-                except (OSError, ValueError, TypeError, KeyError, RuntimeError):
-                    warnings.add("Some images could not be extracted.")
-                    logger.warning("Image extraction skipped source=%s page=%d", source_id, number)
-                    continue
-                data = out.getvalue()
-                add_image(data)
-                image_cache[info[0]] = assets[hashlib.sha256(data).hexdigest()]
+                add_image(fitz.Rect(info["bbox"]), info)
             if drawings:
                 for rect in page.cluster_drawings():
-                    if min(rect.width, rect.height) < 100:
+                    if any(_overlap_ratio(rect, t) >= .4 or _overlap_ratio(t, rect) >= .95 for t in tables):
                         continue
-                    if any(_overlap_ratio(rect, t) >= 0.4 for t in table_rects):
+                    if any(_overlap_ratio(rect, fitz.Rect(i["bbox"])) > .95 for i in images):
                         continue
-                    add_image(render(page, (rect + (-12, -12, 12, 12)) & page.rect))
+                    paths = [path for path in drawings if rect.contains(path["rect"])]
+                    if len(paths) == 1 and len(paths[0]["items"]) == 1 and paths[0]["items"][0][0] in ("l", "re"):
+                        continue
+                    add_image(rect + (-12, -12, 12, 12))
 
-    if not elements and start == 0 and next_page == page_count:
+            previous = None
+            for rect, elem, heading in sorted(ordered, key=lambda item: (item[0].y0, item[0].x0)):
+                if heading:
+                    section = elem.content
+                elem.context = section
+                if elem.kind != "text" and previous and 0 <= rect.y0 - previous[0] <= 60:
+                    elem.context = previous[1][-180:]
+                if elem.kind == "text":
+                    previous = (rect.y1, elem.content)
+                if elem.content and len(samples) < 5:
+                    samples.append(elem.content[:1000])
+                total_text += len(elem.content)
+                if total_text > 5_000_000:
+                    raise InvalidPDF("Extracted text exceeds the processing budget.")
+                if (elem.kind == "text" and elements and elements[-1].kind == "text"
+                        and elements[-1].page_number == number and elements[-1].context == section
+                        and elements[-1].language == elem.language and len(elements[-1].content) < 8000):
+                    elements[-1].content += "\n\n" + elem.content
+                else:
+                    elements.append(elem)
+
+    if not elements:
         raise InvalidPDF("No readable content was found in this PDF.")
-    return ParsedPDFResult(page_count, next_page, detect_language_safe("\n".join(samples)), elements, warnings)
+    return ParsedPDFResult(number, detect_language_safe("\n".join(samples)), elements, skipped_renders)

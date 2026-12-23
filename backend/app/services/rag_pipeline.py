@@ -19,8 +19,9 @@ from app.models.schemas import (
     CitationOut,
     RetrievedChunkOut,
 )
+from app.services.pdf_limits import ModelError, ModelLimit, model_limit
 from app.services.retrieval import hybrid_search, rerank
-from app.services.pdf_storage import unexpired, is_searchable, published_count
+from app.services.pdf_storage import unexpired, is_searchable
 
 logger = get_logger("rag_pipeline")
 
@@ -225,11 +226,9 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     # Fast-path for simple greetings & basic conversational messages (no RAG/embeddings)
     instant_reply = _match_simple_greeting(req.question)
     owner = {"workspace_id": req.workspace_id, "user_id": user_id}
-    projection = {"title": 1, "status": 1, "searchable": 1, "embedded": 1, "keyword_until": 1, "published_page": 1}
-    sources = [] if instant_reply else await db.sources.find({**owner, **unexpired()}, projection).to_list(None)
-    ready = [s["_id"] for s in sources if s["status"] == "indexed"]
-    partial = {s["_id"]: s for s in sources if s["status"] == "processing" and is_searchable(s)}
-    matches = await hybrid_search(req, owner, namespace, ready, partial)
+    projection = {"title": 1, "status": 1}
+    ready = [] if instant_reply else await db.sources.distinct("_id", {**owner, "status": "indexed", **unexpired()})
+    matches = await hybrid_search(req, owner, namespace, ready)
     logger.info("Hybrid retrieval returned %d candidates", len(matches))
 
     # 2. Hydrate raw evidence from MongoDB Atlas
@@ -246,9 +245,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
              "user_id": user_id, "source_id": {"$in": indexed}}
         )
         async for doc in cursor:
-            live = allowed[doc["source_id"]]
-            if live["status"] == "indexed" or doc["chunk_index"] < published_count(live):
-                raw_by_parent[doc["parent_id"]] = doc
+            raw_by_parent[doc["parent_id"]] = doc
 
     retrieved_chunks: list[RetrievedChunkOut] = []
     citations: list[CitationOut] = []
@@ -317,14 +314,6 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             context_blocks.append(f"{label}\n{raw_text}")
 
     # 3. Grounded Generation via Groq (openai/gpt-oss-20b)
-    prefix = ""
-    if partial:
-        coverage = ", ".join(
-            f"{s.get('title', 'PDF')} (page {s.get('published_page', 0)})"
-            for s in partial.values()
-        )
-        prefix = f"**Partial search** · Indexing continues. Searchable up to {coverage}.\n\n"
-        yield prefix
     model_used = None
     if instant_reply:
         answer_text = instant_reply
@@ -349,35 +338,36 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             "If the evidence does not contain the answer, state that clearly without fabricating facts. "
             "Answer in English by default, or naturally in the language the user writes in."
         )
-        if partial:
-            system_prompt += (" Some PDFs are still indexing. Only use retrieved evidence. "
-                              "Avoid conclusions about unseen pages or the entire document.")
         user_prompt = (
             "RETRIEVED MULTIMODAL EVIDENCE:\n\n"
             + "\n\n---\n\n".join(context_blocks)
             + f"\n\nUSER QUESTION:\n{req.question}"
         )
 
-        llm = _build_groq_llm()
-        logger.info("Generating answer via Groq model=%s", settings.GROQ_MODEL)
-        model_used = settings.GROQ_MODEL
-        pieces = []
-        async for chunk in llm.astream(
-            [SystemMessage(content=system_prompt), *history_messages, HumanMessage(content=user_prompt)]
-        ):
-            # Only expose answer text, never provider reasoning or tool metadata.
-            delta = chunk.content if isinstance(chunk.content, str) else "".join(
-                block.get("text", "") for block in chunk.content
-                if isinstance(block, dict) and block.get("type") == "text"
-            )
-            if delta:
-                pieces.append(delta)
-                yield delta
-        answer_text = "".join(pieces)
-        if not answer_text.strip():
-            raise RuntimeError("Empty model response")
+        try:
+            llm = _build_groq_llm()
+            logger.info("Generating answer via Groq model=%s", settings.GROQ_MODEL)
+            model_used = settings.GROQ_MODEL
+            pieces = []
+            async for chunk in llm.astream(
+                [SystemMessage(content=system_prompt), *history_messages, HumanMessage(content=user_prompt)]
+            ):
+                # Only expose answer text, never provider reasoning or tool metadata.
+                delta = chunk.content if isinstance(chunk.content, str) else "".join(
+                    block.get("text", "") for block in chunk.content
+                    if isinstance(block, dict) and block.get("type") == "text"
+                )
+                if delta:
+                    pieces.append(delta)
+                    yield delta
+            answer_text = "".join(pieces)
+            if not answer_text.strip():
+                raise RuntimeError("Empty model response")
+        except Exception as exc:
+            if model_limit(getattr(exc, "status_code", None), getattr(exc, "body", None) or exc):
+                raise ModelLimit() from None
+            raise ModelError() from None
 
-    answer_text = prefix + answer_text
     latency_ms = int((time.perf_counter() - start_total) * 1000)
     logger.info("RAG query complete | session=%s | latency_ms=%d", session_id, latency_ms)
 

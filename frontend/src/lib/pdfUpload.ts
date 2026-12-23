@@ -1,74 +1,37 @@
-import { authFetch } from "./auth";
+import { authFetch, getApiUrl } from "./auth";
 import type { SourceItem } from "@/types";
 
-export const ACCOUNT_QUOTA_BYTES = 20 * 1024 * 1024;
+export const MAX_PDF_SIZE_BYTES = 4_500_000;
+const sizeError = "Please upload a PDF smaller than or equal to 4.5 MB.";
 
-interface Reservation {
-  source: SourceItem;
-  duplicate: boolean;
+export function selectedPdf(files: ArrayLike<File>): File {
+  if (files.length !== 1) throw new Error("Choose one PDF at a time.");
+  const file = files[0];
+  if (!file.size) throw new Error("This PDF is empty.");
+  if (file.size > MAX_PDF_SIZE_BYTES) throw new Error(sizeError);
+  if (!/^[^\\/\x00-\x1f\x7f]{1,251}\.pdf$/i.test(file.name) ||
+      (file.type && file.type.toLowerCase() !== "application/pdf"))
+    throw new Error("Choose a valid .pdf file.");
+  return file;
 }
 
-class UploadError extends Error {}
-
-async function sendPdf(
-  url: string,
-  init: RequestInit,
-): Promise<Reservation> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 90000);
-    try {
-      const res = await authFetch(url, {
-        ...init,
-        signal: controller.signal,
-      });
-      const body = await res.json().catch(() => null);
-      if (res.ok && body) return body;
-      if (res.status < 500 && res.status !== 408) {
-        const msg =
-          typeof body?.detail === "string"
-            ? body.detail
-            : body?.detail?.[0]?.msg;
-        throw new UploadError(
-          msg ||
-            (res.status === 413
-              ? "Choose a PDF up to 4.5 MB."
-              : "PDF upload rejected."),
-        );
-      }
-    } catch (error) {
-      if (error instanceof UploadError) throw error;
-    } finally {
-      clearTimeout(timeout);
-    }
-    if (attempt < 2)
-      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+export async function uploadPdf(file: File, workspaceId: string): Promise<SourceItem> {
+  const params = new URLSearchParams({workspace_id: workspaceId, filename: file.name});
+  let response: Response;
+  try {
+    response = await authFetch(getApiUrl() + "/api/v1/sources/upload?" + params, {
+      method: "POST", body: file, headers: {"Content-Type": "application/pdf"},
+      signal: AbortSignal.timeout(310_000),
+    });
+  } catch (error) {
+    throw new Error(error instanceof Error && error.name === "TimeoutError"
+      ? "Document processing timed out. Check your documents before uploading again."
+      : "Connection interrupted. Check your documents before uploading again.");
   }
-  throw new UploadError("Upload interrupted. Select the same PDF to retry.");
-}
-
-export async function uploadPdf(
-  file: File,
-  workspaceId: string,
-  progress: (percent: number) => void,
-) {
-  if (!file.name.toLowerCase().endsWith(".pdf"))
-    throw new UploadError("Choose a .pdf file.");
-  if (!file.size) throw new UploadError("This PDF is empty.");
-  if (file.size > 4_500_000)
-    throw new UploadError("Choose a PDF up to 4.5 MB.");
-  if (!(await file.slice(0, 1024).text()).trimStart().startsWith("%PDF-")) {
-    throw new UploadError("This file does not have a PDF header.");
-  }
-  const query = new URLSearchParams({
-    workspace_id: workspaceId,
-    filename: file.name,
-  });
-  const result = await sendPdf("/pdf/start?" + query, {
-    method: "POST",
-    headers: { "Content-Type": "application/pdf" },
-    body: file,
-  });
-  progress(100);
-  return result;
+  if (response.status === 413) throw new Error(sizeError);
+  if (response.status === 504) throw new Error("Document processing timed out. Check your documents.");
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !body?.id || (body.status !== "indexed" && !(body.status === "pending" && body.warnings?.length)) || body.workspace_id !== workspaceId)
+    throw new Error(typeof body?.detail === "string" ? body.detail : "Could not confirm document indexing.");
+  return body;
 }

@@ -1,0 +1,84 @@
+import { useEffect, useState } from "react";
+import { authFetch, getApiUrl } from "@/lib/auth";
+
+export function AuthenticatedImage({
+  src,
+  alt,
+  className = "",
+  style,
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+  style?: React.CSSProperties;
+}) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    setFailed(false);
+    setObjectUrl(null);
+
+    if (
+      !src.startsWith("/api/v1/sources/images/") &&
+      !/^\/api\/v1\/sources\/src_[a-f0-9]+\/pages\/\d+\/preview$/.test(src)
+    ) {
+      setFailed(true);
+      return;
+    }
+    const controller = new AbortController();
+    authFetch(`${getApiUrl()}${src}`, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error("Image fetch failed");
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!active) return;
+        createdUrl = URL.createObjectURL(blob);
+        setObjectUrl(createdUrl);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [src]);
+
+  if (failed) {
+    return (
+      <div
+        className="rounded-lg border px-3 py-4 text-xs text-center"
+        style={{
+          borderColor: "var(--line)",
+          color: "var(--ink-80)",
+          background: "var(--paper)",
+        }}
+      >
+        Image preview unavailable
+      </div>
+    );
+  }
+
+  if (!objectUrl) {
+    return (
+      <div
+        className="rounded-lg border animate-pulse flex items-center justify-center text-xs h-28"
+        style={{
+          borderColor: "var(--line)",
+          color: "var(--ink-80)",
+          background: "var(--paper)",
+        }}
+      >
+        Loading image...
+      </div>
+    );
+  }
+
+  return <img src={objectUrl} alt={alt} className={className} style={style} />;
+}

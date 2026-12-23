@@ -1,6 +1,5 @@
-"""Source documents double as quota reservations and durable queue entries."""
+"""Private source originals, retention and deletion."""
 import asyncio
-import uuid
 import hashlib
 from datetime import datetime, timedelta, timezone
 
@@ -9,33 +8,21 @@ from fastapi import HTTPException
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from app.core.config import get_settings
 from app.core.database import mongo_manager
+from app.core.logger import get_logger
 
-MAX_PDF_BYTES = 4_500_000
+logger = get_logger("pdf_storage")
 
+MAX_PDF_SIZE_BYTES = 4_500_000
 RETENTION = timedelta(days=7)
-STALL = timedelta(minutes=5)
 
 
 def is_searchable(doc):
-    return doc["status"] == "indexed" or (doc["status"] == "processing" and doc.get("searchable", False))
-
-
-def published_count(doc):
-    return max(doc.get("embedded", 0), doc.get("keyword_until", 0))
-
-
-def visible_rows(doc):
-    return {} if doc["status"] == "indexed" else {"chunk_index": {"$lt": published_count(doc)}}
+    return doc["status"] == "indexed"
 
 
 def now():
     return datetime.now(timezone.utc)
-
-
-def limit_bytes():
-    return min(20, get_settings().MAX_UPLOAD_SIZE_MB) * 1024 * 1024
 
 
 async def transaction(callback):
@@ -49,75 +36,34 @@ def unexpired():
     return {"$or": [{"delete_at": {"$exists": False}}, {"delete_at": {"$gt": now()}}]}
 
 
-async def usage(user_id, session=None):
-    rows = await mongo_manager.db.sources.aggregate([
-        {"$match": {"user_id": user_id, "status": {"$ne": "failed"}, **unexpired()}},
-        {"$group": {"_id": None, "bytes": {"$sum": "$file_size_bytes"}}},
-    ], session=session).to_list(1)
-    return rows[0]["bytes"] if rows else 0
-
-
 async def schedule_cleanup(source, session=None):
     await mongo_manager.db.pdf_cleanup.update_one(
         {"_id": source["_id"]},
         {"$set": {"namespace": source.get("namespace", source["workspace_id"]),
                   "user_id": source["user_id"], "workspace_id": source["workspace_id"],
-                  "vectors": bool(source.get("wrote_vectors") or source.get("status") == "indexed"
+                  "vectors": bool(source.get("caption_jobs") or source.get("skipped_images") or source.get("wrote_vectors") or source.get("status") == "indexed"
                                   or source.get("chunk_count")),
-                  "check_again": bool(source.get("lease")), "due": now()}},
+                  "due": source["caption_due"] if source.get("caption_lease") else now()}},
         upsert=True, session=session,
     )
 
 
-async def reserve(workspace_id: str, filename: str, data: bytes, user_id: str):
+async def original(doc):
+    from app.services.pdf_parser import InvalidPDF
     db = mongo_manager.db
-    name = filename.replace("\\", "/").split("/")[-1].strip()
-    if not name.lower().endswith(".pdf") or not 4 < len(name) <= 255 or not name.isprintable():
-        raise HTTPException(400, "Choose a PDF with a valid filename.")
-    if len(data) > min(MAX_PDF_BYTES, limit_bytes()):
-        raise HTTPException(413, "Choose a PDF up to 4.5 MB.")
-    if not data[:1024].lstrip().startswith(b"%PDF-"):
-        raise HTTPException(400, "This file has no PDF header.")
-    digest = hashlib.sha256(data).hexdigest()
-
-    async def allocate(session):
-        # Serialize competing reservations across workspaces before summing.
-        user = await db.users.update_one({"_id": user_id}, {"$inc": {"upload_revision": 1}}, session=session)
-        ws = await db.workspaces.find_one_and_update(
-            {"_id": workspace_id, "user_id": user_id},
-            {"$inc": {"upload_revision": 1}}, session=session,
-        )
-        if not user.matched_count or not ws:
-            raise HTTPException(404, "Workspace not found.")
-        key = {"workspace_id": workspace_id, "user_id": user_id, "content_hash": digest}
-        other = await db.sources.find_one(key, session=session)
-        if other:
-            expires = other.get("delete_at")
-            if other["status"] not in ("failed", "uploading") and (not expires or expires.replace(tzinfo=timezone.utc) > now()):
-                if other["file_size_bytes"] != len(data):
-                    raise HTTPException(409, "File size does not match the existing upload.")
-                return other, True
-            await schedule_cleanup(other, session)
-            await db.sources.delete_one({"_id": other["_id"]}, session=session)
-        remaining = max(0, limit_bytes() - await usage(user_id, session))
-        if len(data) > remaining:
-            raise HTTPException(409, f"Not enough PDF storage. {remaining:,} bytes available across your account.")
-        created = now()
-        source = {
-            **key, "_id": "src_" + uuid.uuid4().hex, "namespace": ws["pinecone_namespace"],
-            "title": name, "original_filename": name, "file_size_bytes": len(data),
-            "stage_format": 2, "status": "processing", "stage": "extracting",
-            "delete_at": created + RETENTION, "next_page": 0, "staged": 0, "embedded": 0,
-            "created_at": created, "updated_at": created, "attempts": 0,
-        }
-        await db.pdf_parts.insert_one({
-            "_id": source["_id"], "source_id": source["_id"], "user_id": user_id,
-            "workspace_id": workspace_id, "data": data, "delete_at": source["delete_at"],
-        }, session=session)
-        await db.sources.insert_one(source, session=session)
-        return source, False
-
-    return await transaction(allocate)
+    if "hashes" not in doc:
+        old = await db.pdf_parts.find_one({"_id": doc["_id"]}, {"data": 1})
+        if old:
+            return old["data"]
+        raise InvalidPDF("Original PDF unavailable.")
+    # Read-only compatibility for existing indexed originals until their retention expires.
+    query = {"source_id": doc["_id"], "user_id": doc["user_id"], "workspace_id": doc["workspace_id"]}
+    data = bytearray()
+    async for row in db.pdf_parts.find(query).sort("index", 1).batch_size(1):
+        data.extend(row["data"])
+    if len(data) != doc["file_size_bytes"] or hashlib.sha256(data).hexdigest() != doc["content_hash"]:
+        raise InvalidPDF("Original PDF unavailable.")
+    return data
 
 
 async def remove_source(source_id, user_id, *, expired_only=False):
@@ -145,14 +91,14 @@ async def cleanup(source_id):
 
     db = mongo_manager.db
     item = await db.pdf_cleanup.find_one({"_id": source_id})
-    if not item:
+    if not item or item["due"] > now():
         return
     key = {"source_id": source_id}
+    logger.info("PDF cleanup started vectors=%s", bool(item.get("vectors")))
     try:
-        for collection in (db.pdf_stage, db.pdf_figures, db.pdf_parts, db.pdf_images, db.document_chunks,
-                           db.raw_evidence, db.ingestion_jobs):
+        for collection in (db.pdf_parts, db.pdf_images, db.document_chunks,
+                           db.raw_evidence):
             await collection.delete_many(key)
-        await db.pdf_retries.delete_one({"_id": source_id})
         # Chat turns survive, but their evidence snapshots contain copies of PDF text.
         await db.chat_messages.update_many(
             {"user_id": item["user_id"], "workspace_id": item["workspace_id"],
@@ -161,45 +107,22 @@ async def cleanup(source_id):
         )
         if item.get("vectors"):
             await pinecone_manager.delete_by_source(item["namespace"], source_id)
-        # A timed-out provider write can land after cancellation. Recheck
-        # once after any current lease expires before dropping its receipt.
-        if item.get("check_again"):
-            await db.pdf_cleanup.update_one({"_id": source_id, "due": item["due"]},
-                {"$unset": {"check_again": ""}, "$set": {"due": now() + STALL}})
-        else:
-            await db.pdf_cleanup.delete_one({"_id": source_id, "due": item["due"]})
+        await db.pdf_cleanup.delete_one({"_id": source_id, "due": item["due"]})
+        logger.info("PDF cleanup finished")
     except Exception as exc:
-        from app.core.logger import get_logger
-        get_logger("pdf_cleanup").warning("Cleanup deferred for %s (%s)", source_id, type(exc).__name__)
+        logger.warning("Cleanup deferred for %s (%s)", source_id, type(exc).__name__)
         await db.pdf_cleanup.update_one({"_id": source_id}, {"$set": {"due": now() + timedelta(minutes=5)}})
 
 
 async def expire(source_id):
-    db = mongo_manager.db
-    source = await db.sources.find_one({"_id": source_id})
+    source = await mongo_manager.db.sources.find_one({"_id": source_id}, {"user_id": 1})
     if source:
-        deadline = source.get("delete_at")
-        if not deadline:
-            return 0
-        seconds = (deadline.replace(tzinfo=timezone.utc) - now()).total_seconds()
-        if seconds > 0:
-            return int(seconds) + 1
         await remove_source(source_id, source["user_id"], expired_only=True)
-    else:
-        if await db.pdf_cleanup.find_one({"_id": source_id}):
-            await cleanup(source_id)
-    if await db.pdf_cleanup.find_one({"_id": source_id}):
-        return 300
-    return 0
 
 
 async def sweep():
     db = mongo_manager.db
-    # Give previously stored PDFs a full retention interval from first migration.
-    await db.sources.update_many(
-        {"source_type": {"$in": ["pdf", None]}, "delete_at": {"$exists": False}},
-        {"$set": {"delete_at": now() + RETENTION}},
-    )
+
     async def drain(cursor, operation):
         # Limit concurrent provider calls and keep memory independent of backlog.
         async with cursor:
@@ -211,7 +134,7 @@ async def sweep():
 
 
 async def delete_workspace_data(user_id, *, workspace_id=None, delete_account=False):
-    """Delete workspace(s) and queue their private objects atomically with respect to reserve()."""
+    """Delete workspace(s) and queue their private objects atomically with respect to admission."""
     db = mongo_manager.db
     if bool(workspace_id) == delete_account:
         raise ValueError("Specify one workspace or an explicit account deletion.")
@@ -227,8 +150,8 @@ async def delete_workspace_data(user_id, *, workspace_id=None, delete_account=Fa
             await schedule_cleanup(source, session)
         # Commit the deletion and durable provider cleanup receipts together.
         for collection in (
-            db.sources, db.pdf_stage, db.pdf_figures, db.pdf_retries, db.pdf_parts,
-            db.pdf_images, db.document_chunks, db.raw_evidence, db.ingestion_jobs,
+            db.sources, db.pdf_parts,
+            db.pdf_images, db.document_chunks, db.raw_evidence,
             db.chat_sessions, db.chat_messages,
         ):
             await collection.delete_many(owner, session=session)

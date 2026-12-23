@@ -162,6 +162,20 @@ async def logout(
     return {"status": "logged_out"}
 
 
+@router.get("/session")
+async def session_status(request: Request, profile: bool = False) -> dict[str, Any]:
+    """The public landing page supports both visitors and signed-in users."""
+    try:
+        user = await get_current_user(request)
+    except HTTPException as exc:
+        if exc.status_code not in (401, 403):
+            raise
+        return {"authenticated": False}
+    if profile:
+        return {"authenticated": True, "user": _to_user_out(user)}
+    return {"authenticated": True}
+
+
 @router.get("/me", response_model=UserOut)
 async def get_me(current_user: dict[str, Any] = Depends(get_current_user)) -> UserOut:
     return _to_user_out(current_user)

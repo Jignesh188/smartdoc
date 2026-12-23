@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from pinecone import Pinecone, ServerlessSpec, NotFoundException
+from pinecone import NotFoundException, Pinecone, PineconeApiException, ServerlessSpec
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
@@ -35,52 +35,67 @@ class PineconeManager:
             self._pc = Pinecone(api_key=settings.PINECONE_API_KEY)
         return self._pc
 
-    def ensure_index(self, dimension: int) -> Any:
-        """Create or connect to the Pinecone Serverless index with the exact embedding dimension."""
+    def ensure_index(self, dimension: int, *, upload: bool = False) -> Any:
+        """Only upload preflight may provision an absent index. Reads never create one."""
         with self._init_lock:
-            if self._index is None:
-                settings = get_settings()
+            settings = get_settings()
+            if dimension and settings.PINECONE_DIMENSION not in (0, dimension):
+                raise ValueError("Configured Pinecone dimension differs from embedding")
+            if self._index is None or upload:
                 pc = self._get_client()
                 name = settings.PINECONE_INDEX_NAME
+                logger.info("Pinecone lookup index=%s upload=%s", name, upload)
                 try:
                     desc = pc.describe_index(name)
                 except NotFoundException:
-                    if not dimension:
-                        raise  # Only create after observing a real embedding.
-                    pc.create_index(name=name, dimension=settings.PINECONE_DIMENSION or dimension,
-                                    metric="cosine", spec=ServerlessSpec(cloud=settings.PINECONE_CLOUD,
-                                                                         region=settings.PINECONE_REGION))
+                    self._index = self._writer = self._dimension = None
+                    if not upload or not settings.PINECONE_AUTO_CREATE:
+                        raise
+                    size = dimension or settings.PINECONE_DIMENSION
+                    logger.info("Pinecone create index=%s dimension=%d cloud=%s region=%s",
+                                name, size, settings.PINECONE_CLOUD, settings.PINECONE_REGION)
+                    try:
+                        pc.create_index(name=name, dimension=size, metric="cosine", timeout=40,
+                                        spec=ServerlessSpec(cloud=settings.PINECONE_CLOUD,
+                                                            region=settings.PINECONE_REGION))
+                    except PineconeApiException as exc:
+                        if exc.status != 409:
+                            raise
+                        logger.info("Pinecone index created concurrently, verifying configuration")
                     desc = pc.describe_index(name)
+                if not desc.status.ready:
+                    raise RuntimeError("Pinecone index is not ready")
+                if str(desc.metric).lower() != "cosine" or (
+                        dimension and int(desc.dimension) != dimension):
+                    raise ValueError("Incompatible Pinecone metric or dimension")
+                if self._index is None or self._host != desc.host:
+                    self._index = pc.Index(host=desc.host)
+                    self._host = desc.host
+                    self._writer = None
                 self._dimension = int(desc.dimension)
-                self._host = desc.host
-                self._index = pc.Index(host=self._host)
+                logger.info("Pinecone ready index=%s dimension=%d metric=cosine", name, self._dimension)
             if dimension and dimension != self._dimension:
                 raise ValueError("Embedding and Pinecone dimensions differ")
             return self._index
 
     def _get_writer(self, dimension):
+        import grpc
         from pinecone.grpc import PineconeGRPC
 
         with self._init_lock:
             self.ensure_index(dimension)
             if self._writer is None:
                 client = PineconeGRPC(api_key=get_settings().PINECONE_API_KEY)
-                self._writer = client.Index(host=self._host)
+                # The SDK default channel retries UNAVAILABLE five times per call.
+                host = self._host.removeprefix("https://")
+                channel = grpc.secure_channel(host if ":" in host else host + ":443",
+                                              grpc.ssl_channel_credentials(),
+                                              options=(("grpc.enable_retries", 0),))
+                self._writer = client.Index(host=self._host, channel=channel)
             return self._writer
 
-    async def warm_writer(self):
-        """Overlap cold host discovery and TLS setup with parsing and embedding."""
-        if self._writer is not None or not self.is_configured():
-            return
-        try:
-            writer = await asyncio.to_thread(self._get_writer, 0)
-            await asyncio.to_thread(writer.grpc_server_on)
-        except Exception as exc:
-            # Best effort. The actual upsert validates dimension and handles retry.
-            logger.info("PDF connection deferred (%s)", type(exc).__name__)
-
     async def upsert_vectors(self, namespace: str, vectors: list[dict[str, Any]], batch_size=64) -> int:
-        """One binary upsert for a normal checkpoint, with headroom below 2 MB."""
+        """One binary upsert for a normal batch, with headroom below 2 MB."""
         if not vectors:
             return 0
         started = time.monotonic()
@@ -90,7 +105,7 @@ class PineconeManager:
         async def send(records):
             response = await asyncio.to_thread(index.upsert, vectors=records, namespace=namespace, timeout=25)
             if response.upserted_count != len(records):
-                raise RuntimeError("Incomplete vector upsert")
+                raise RuntimeError("Incomplete Pinecone acknowledgement")
 
         for record in vectors:
             # Protobuf packed floats, small scalar metadata and envelope allowance.
@@ -107,15 +122,21 @@ class PineconeManager:
         logger.info("pdf upsert rows=%d seconds=%.3f", len(vectors), time.monotonic() - started)
         return len(vectors)
 
-    async def visible(self, namespace, record):
-        """Check query visibility using an opaque parent ID, never document text."""
+    async def visible(self, namespace, records):
+        """Verify every ID and evidence link, then probe similarity search for this batch."""
+        record = records[-1]
         index = await asyncio.to_thread(self._get_writer, len(record["values"]))
-        for delay in (0, 0.5, 1, 2, 3, 4, 5):
+        ids = [r["id"] for r in records]
+        for delay in (0, 0.5, 1, 2):
             if delay:
                 await asyncio.sleep(delay)
+            found = (await asyncio.to_thread(index.fetch, ids=ids, namespace=namespace, timeout=6)).vectors
+            if any(r["id"] not in found or any(found[r["id"]].metadata.get(k) != r["metadata"][k]
+                   for k in ("source_id", "workspace_id", "parent_id")) for r in records):
+                continue
             result = await asyncio.to_thread(
                 index.query, namespace=namespace, vector=record["values"], top_k=1,
-                filter={"parent_id": {"$eq": record["metadata"]["parent_id"]}}, timeout=8,
+                filter={"parent_id": {"$eq": record["metadata"]["parent_id"]}}, timeout=6,
             )
             if result.matches and result.matches[0].id == record["id"]:
                 return True

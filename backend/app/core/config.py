@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import List, Literal
 from urllib.parse import urlsplit
 
+from dotenv import dotenv_values
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -46,15 +47,12 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = Field(default="", repr=False)
     GROQ_MODEL: str = "openai/gpt-oss-20b"
 
-    # NVIDIA NIM Embeddings
-    NVIDIA_API_KEY: str = Field(default="", repr=False)
-    NVIDIA_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
-    NVIDIA_EMBED_MODEL: str = "nvidia/nemotron-3.5-embed-8b"
+    GOOGLE_EMBED_MODEL: Literal["gemini-embedding-2"] = "gemini-embedding-2"
 
-    # OpenRouter Vision Model
-    OPENROUTER_API_KEY: str = Field(default="", repr=False)
-    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    OPENROUTER_VISION_MODEL: str = "nvidia/nemotron-3.5-super-vl:free"
+    # Google AI Studio vision
+    GOOGLE_API_KEY: str = Field(default="", repr=False)
+    GOOGLE_VISION_MODEL: str = Field(default="gemini-3.1-flash-lite", pattern=r"^[a-zA-Z0-9._-]+$")
+    MAX_CONCURRENT_IMAGE_CAPTIONS: int = Field(default=2, ge=1, le=8)
 
     # MongoDB Atlas
     MONGODB_URI: str = Field(default="mongodb://localhost:27017", repr=False)
@@ -62,22 +60,16 @@ class Settings(BaseSettings):
 
     # Pinecone
     PINECONE_API_KEY: str = Field(default="", repr=False)
-    PINECONE_INDEX_NAME: str = "smartdoc-multimodal"
+    PINECONE_INDEX_NAME: str = "smartdoc-gemini-3072"
+    PINECONE_DIMENSION: int = Field(default=3072, ge=3072, le=3072)
+    PINECONE_AUTO_CREATE: bool = True
     PINECONE_CLOUD: str = "aws"
     PINECONE_REGION: str = "us-east-1"
-    PINECONE_DIMENSION: int = 0  # 0 = auto-detect from embedding output
 
     # Concurrency, Chunking & RAG Tuning
-    MAX_UPLOAD_SIZE_MB: int = Field(default=20, ge=1)
-    PDF_EMBED_RPM: int = Field(default=0, ge=0)
-    PDF_VISION_RPM: int = Field(default=20, ge=0)
-    EMBEDDING_BATCH_SIZE: int = 32
+    EMBEDDING_BATCH_SIZE: int = Field(default=32, ge=1, le=64)
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 180
-    DEFAULT_TOP_K: int = 6
-    MAX_IMAGES_IN_CONTEXT: int = 3
-    CACHE_MAX_SIZE: int = 512
-    CACHE_TTL_SECONDS: int = 600
 
     @model_validator(mode="after")
     def _validate_security_settings(self) -> "Settings":
@@ -110,4 +102,14 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    # Local Windows shells can inherit a key from a different Pinecone project.
+    # Treat the local key and index as a pair. Hosted secrets retain precedence.
+    if (settings.APP_ENV.strip().lower() == "development" and not settings.is_production
+            and not os.getenv("VERCEL") and ENV_FILE.is_file()):
+        local = dotenv_values(ENV_FILE, encoding="utf-8")
+        key = (local.get("PINECONE_API_KEY") or "").strip()
+        if key and key != "your_pinecone_api_key_here":
+            settings.PINECONE_API_KEY = key
+            settings.PINECONE_INDEX_NAME = (local.get("PINECONE_INDEX_NAME") or settings.PINECONE_INDEX_NAME).strip()
+    return settings
