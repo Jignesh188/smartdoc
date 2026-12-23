@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { authFetch, getApiUrl } from "@/lib/auth";
-import { readAnswer } from "@/lib/chatStream";
+import { streamAnswer } from "@/lib/chatStream";
 import type { ChatTurn, ChatSessionItem, ChatMessageItem, WorkspaceItem } from "@/types";
 
 const THINKING_STATES = [
@@ -150,12 +150,12 @@ export function useChat(workspace: WorkspaceItem | null,
           }),
         });
         if (res.status === 401 || res.status === 403) return;
-        const data = await readAnswer(res, (text) => {
+        const data = await streamAnswer(res, (text) => {
           if (controller.signal.aborted) return;
           setTurns((prev) => prev.map((turn) =>
             turn.id === loadingTurn.id ? { ...turn, content: text, isLoading: false, streaming: true } : turn,
           ));
-        });
+        }, controller.signal);
         if (controller.signal.aborted) return;
         if (!sessionId) void fetchSessions();
         else setChatSessions(list => {
@@ -167,7 +167,7 @@ export function useChat(workspace: WorkspaceItem | null,
 
         setTurns((prev) =>
           prev.map((t) =>
-            t.id === loadingTurn.id ? data.assistant_message : t,
+            t.id === loadingTurn.id ? { ...data.assistant_message, renderKey: loadingTurn.id } : t,
           ),
         );
       } catch (err) {

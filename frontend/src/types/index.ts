@@ -101,6 +101,7 @@ export interface ChatTurn {
   latency_ms?: number | null;
   isLoading?: boolean;
   streaming?: boolean;
+  renderKey?: string;
 }
 
 export interface ChatSessionItem {

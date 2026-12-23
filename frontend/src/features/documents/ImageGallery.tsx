@@ -1,3 +1,4 @@
+import { AiText } from "@/features/chat/AiText";
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { AuthenticatedImage } from "@/components/AuthenticatedImage";
@@ -60,7 +61,7 @@ export function ImageGallery({ galleryGroups, loadingGallery, fetchGallery, ask,
                     <strong>
                       Figure {i + 1} · Page {item.page_number}
                     </strong>
-                    <p>{item.caption || "No description available."}</p>
+                    <AiText text={item.caption || "No description available."} />
                     <button
                       onClick={() =>
                         ask(

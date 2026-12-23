@@ -1,6 +1,31 @@
 import type { ChatSessionItem, RetrievedChunk } from "@/types";
 
-export function normalizeAiMarkdown(raw: string, citations: ReadonlyMap<number, RetrievedChunk>): string {
+// Preserve code verbatim, including things that look like citations or emphasis.
+export function normalizeAiMarkdown(
+  raw: string, citations: ReadonlyMap<number, RetrievedChunk> = new Map(), streaming = false,
+): string {
+  const code = /(^ *```[^\n]*\n[\s\S]*?(?:^ *```[ \t]*$|(?![\s\S]))|^ *~~~[^\n]*\n[\s\S]*?(?:^ *~~~[ \t]*$|(?![\s\S]))|`+[^`\n]+`+)/gm;
+  return raw.split(code).map((part, i, parts) => {
+    if (i % 2) return part;
+    let text = normalizeProse(part, citations)
+      .replace(/\$([a-zA-Z0-9 ]*)\\times\s*([a-zA-Z0-9 ]*)\$/g, "$1×$2")
+      .replace(/(^|\n)[ \t]*--[ \t]+(?=\S)/g, "$1- ")
+      // Vision captions often flatten an entire list into one paragraph.
+      .replace(/(\*\*|[.:;!?])[\t ]+(?:\*|--?)[\t ]+(?=\*\*|["“])/g, "$1\n- ")
+      .replace(/(\*\*[^*\n]+\*\*)[ \t]+\*[ \t]+(?=\S)/g, "$1\n- ");
+    if (streaming && i === parts.length - 1) {
+      // Close incomplete emphasis for display only. Never mutate stored text.
+      text = text.replace(/((?:^|[\s(])\*\*[^\s*][^*\n]*)\*$/, "$1**").replace(/((?:^|[\s(])__[^\s_][^_\n]*)_$/, "$1__");
+      const line = text.slice(text.lastIndexOf("\n") + 1);
+      const open = line.match(/(?:^|[\s(])(\*\*|__|\*|_)([^\s*_][^*_\n]*)$/);
+      if (open) text = text.trimEnd() + open[1];
+      else if (/(?:^|\s)(?:\*{1,2}|_{1,2})$/.test(line)) text = text.replace(/[*_]+$/, "");
+    }
+    return text;
+  }).join("");
+}
+
+function normalizeProse(raw: string, citations: ReadonlyMap<number, RetrievedChunk>): string {
   if (!raw) return "";
   let text = raw
     // Normalize full-width citation brackets like 【1】 or 【1, 3】
@@ -19,9 +44,9 @@ export function normalizeAiMarkdown(raw: string, citations: ReadonlyMap<number, 
     )
     // Unescape accidental markdown escapes
     .replace(/\\([*_#])/g, "$1")
-    // Fix spaces inside bold/underline markers like ** text ** -> **text**
-    .replace(/\*\*\s+([^\n*]+?)\s+\*\*/g, "**$1**")
-    .replace(/__\s+([^\n_]+?)\s+__/g, "__$1__");
+    // Restrict fixes to opening delimiters so "bold and bold" keeps its spaces.
+    .replace(/(^|[\s(])\*\*[ \t]+([^\n*]+?)[ \t]+\*\*(?=$|[\s.,:;!?)])/g, "$1**$2**")
+    .replace(/(^|[\s(])__[ \t]+([^\n_]+?)[ \t]+__(?=$|[\s.,:;!?)])/g, "$1__$2__");
 
   if (citations.size > 0) {
     text = text.replace(/\[(\d+)\](?!\()/g, (match, numStr: string) => {

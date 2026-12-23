@@ -45,3 +45,56 @@ export async function readAnswer(
     await reader.cancel().catch(() => {});
   }
 }
+
+// Keep reading the network while pacing visible updates. Some proxies deliver
+// several NDJSON records (or the entire answer) in one browser read.
+export async function streamAnswer(
+  response: Response, onText: (text: string) => void, signal: AbortSignal,
+): Promise<Answer> {
+  let target = "";
+  let shown = 0;
+  let finalStep = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finish: (() => void) | undefined;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const stop = () => {
+    clearTimeout(timer);
+    finish?.();
+  };
+  const tick = () => {
+    timer = undefined;
+    if (signal.aborted) return stop();
+    const remaining = target.length - shown;
+    if (remaining > 0) {
+      const step = finalStep || Math.max(4, Math.ceil(remaining / 16));
+      let end = reduced || document.hidden ? target.length : Math.min(shown + step, target.length);
+      // Don't split a UTF-16 surrogate pair.
+      if (end < target.length && /[\uD800-\uDBFF]/.test(target[end - 1])) end++;
+      shown = end;
+      onText(target.slice(0, shown));
+    }
+    if (shown < target.length) timer = setTimeout(tick, 32);
+    else finish?.();
+  };
+  const enqueue = (text: string) => {
+    if (signal.aborted) return;
+    target = text;
+    if (timer === undefined) timer = setTimeout(tick, 0);
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const answer = await readAnswer(response, enqueue);
+    const final = answer.assistant_message.content;
+    if (!signal.aborted && !reduced && !document.hidden && final.startsWith(target) && final.length > shown) {
+      await new Promise<void>((resolve) => {
+        finalStep = Math.max(4, Math.ceil((final.length - shown) / 45));
+        finish = resolve;
+        enqueue(final);
+      });
+    }
+    return answer;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    clearTimeout(timer);
+  }
+}

@@ -36,7 +36,8 @@ import { Dialog } from "@/components/Dialog";
 import { AuthenticatedImage } from "@/components/AuthenticatedImage";
 import { useWorkspaceSession } from "@/features/session/useWorkspaceSession";
 import { useChat } from "@/features/chat/useChat";
-import { groupSessionsByDate, normalizeAiMarkdown } from "@/features/chat/format";
+import { AiText } from "@/features/chat/AiText";
+import { groupSessionsByDate } from "@/features/chat/format";
 import { usePdfUpload } from "@/features/documents/usePdfUpload";
 import { useSources } from "@/features/documents/useSources";
 import { UploadCard } from "@/features/documents/UploadCard";
@@ -119,12 +120,13 @@ export default function WorkspacePage() {
     }
   }, [question]);
 
+  const followAnswer = useRef(true);
   useEffect(() => {
-    if (turns.at(-1)?.streaming) {
-      chatEndRef.current?.scrollIntoView({ behavior: "instant", block: "end" });
-    } else if (turns.length > 0 && chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
-    }
+    const last = turns.at(-1);
+    if (last?.isLoading || (!last?.streaming && !last?.renderKey)) followAnswer.current = true;
+    if (!last || !followAnswer.current) return;
+    const instant = last.streaming || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    chatEndRef.current?.scrollIntoView({ behavior: instant ? "instant" : "smooth", block: "end" });
   }, [turns]);
 
   const { pendingDelete, setPendingDelete, deleteError, deletingId, dismissDelete, confirmDelete } =
@@ -415,7 +417,10 @@ export default function WorkspacePage() {
         )}
         {activeView === "chat" && (
           <>
-            <section className={"thread " + (!turns.length ? "empty" : "")}>
+            <section className={"thread " + (!turns.length ? "empty" : "")}
+              onScroll={({ currentTarget: el }) => {
+                followAnswer.current = el.scrollHeight - el.clientHeight - el.scrollTop < 80;
+              }}>
               <div className="column">
                 {loadingMessages ? (
                   <p>Loading conversation…</p>
@@ -454,78 +459,46 @@ export default function WorkspacePage() {
                         {t.content}
                       </div>
                     ) : (
-                      <article key={t.id}>
+                      <article key={t.renderKey ?? t.id}>
                         <strong className="inline">
                           <Layers className="mark" />
                           SmartDoc
                         </strong>
-                        {t.streaming ? (
-                          <div className="streamText" aria-busy="true">{t.content}</div>
-                        ) : t.isLoading ? (
+                        {t.isLoading ? (
                           <p role="status">{thinkingLabel}</p>
                         ) : (
                           <>
-                            <div className="reading">
-                              <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                components={{
-                                  a: ({ href, children }) => {
-                                    const n = Number(
-                                      href?.match(/^#cite-(\d+)$/)?.[1],
-                                    );
-                                    const chunk = chunks.get(n);
-                                    return chunk ? (
-                                      <button
-                                        className="cite"
-                                        onClick={() =>
-                                          openEvidenceViewer(chunk, n)
-                                        }
-                                      >
-                                        {n}
-                                      </button>
-                                    ) : (
-                                      <a
-                                        href={href}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                      >
-                                        {children}
-                                      </a>
-                                    );
-                                  },
-                                  img: () => null,
-                                }}
-                              >
-                                {normalizeAiMarkdown(t.content, chunks)}
-                              </ReactMarkdown>
-                            </div>
-                            {Array.from(chunks, ([n, c]) =>
-                              c.kind === "image" && c.image_url ? (
-                                <button className="answerFigure" key={c.parent_id}
-                                  onClick={() => openEvidenceViewer(c, n)}>
-                                  <AuthenticatedImage src={c.image_url} alt={c.content_preview || c.source_title} />
-                                  <span>[{n}] {c.source_title} · Page {c.page_number}</span>
-                                </button>
-                              ) : null,
-                            )}
-                            <div className="chips">
-                              {Array.from(chunks, ([n, c]) => (
-                                <button
-                                  className="outlined"
-                                  key={c.parent_id}
-                                  title={c.source_title}
-                                  onClick={() => openEvidenceViewer(c, n)}
-                                >
-                                  <b>{n}</b>
-                                  <span>{c.source_title}</span> p.
-                                  {c.page_number}
-                                </button>
-                              ))}
-                            </div>
-                            <button onClick={() => copy(t.content, t.id)}>
-                              {copied === t.id ? <Check /> : <Copy />}
-                              {copied === t.id ? "Copied" : "Copy"}
-                            </button>
+                            <AiText text={t.content} streaming={t.streaming} citations={chunks}
+                              onCite={openEvidenceViewer} />
+                            {!t.streaming && <>
+                              {Array.from(chunks, ([n, c]) =>
+                                c.kind === "image" && c.image_url ? (
+                                  <button className="answerFigure" key={c.parent_id}
+                                    onClick={() => openEvidenceViewer(c, n)}>
+                                    <AuthenticatedImage src={c.image_url} alt={c.content_preview || c.source_title} />
+                                    <span>[{n}] {c.source_title} · Page {c.page_number}</span>
+                                  </button>
+                                ) : null,
+                              )}
+                              <div className="chips">
+                                {Array.from(chunks, ([n, c]) => (
+                                  <button
+                                    className="outlined"
+                                    key={c.parent_id}
+                                    title={c.source_title}
+                                    onClick={() => openEvidenceViewer(c, n)}
+                                  >
+                                    <b>{n}</b>
+                                    <span>{c.source_title}</span> p.
+                                    {c.page_number}
+                                  </button>
+                                ))}
+                              </div>
+                              <button onClick={() => copy(t.content, t.id)}>
+                                {copied === t.id ? <Check /> : <Copy />}
+                                {copied === t.id ? "Copied" : "Copy"}
+                              </button>
+                            </>}
                           </>
                         )}
                       </article>
@@ -616,7 +589,9 @@ export default function WorkspacePage() {
             </>
           ) : (
             <>
-              <blockquote>{ev.full_content || ev.content_preview}</blockquote>
+              <blockquote>{ev.kind === "image"
+                ? <AiText text={ev.full_content || ev.content_preview} />
+                : ev.full_content || ev.content_preview}</blockquote>
               {ev.extracted_links
                 ?.filter((x) => /^https?:\/\//i.test(x))
                 .map((x) => (
@@ -675,7 +650,7 @@ export default function WorkspacePage() {
                           </button>
                         </>
                       ) : (
-                        x.raw_content
+                        x.kind === "image" ? <AiText text={x.raw_content} /> : x.raw_content
                       )}
                     </div>
                   ))
@@ -821,7 +796,7 @@ export default function WorkspacePage() {
               />
             </div>
           </div>
-          <p>{lightboxImage.item.caption}</p>
+          <AiText text={lightboxImage.item.caption} />
           <button
             onClick={() =>
               inspect(

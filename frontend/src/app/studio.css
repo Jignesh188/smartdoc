@@ -963,20 +963,29 @@ dialog .controls,
 .confirmDelete button.deleteAction { background: #bc3023; color: white; }
 .confirmDelete button.deleteAction:hover { background: #99281e; }
 .confirmDelete p.deleteError { color: #aa2418; margin-top: 12px; }
-.streamText {
-  white-space: pre-wrap;
-  font-size: 16px;
-  margin: 12px 0;
-  line-height: 1.75;
-}
-.streamText::after {
+.aiText strong { color: #171613; font-weight: 750; }
+.aiText em { font-style: italic; }
+.aiText :is(h1, h2, h3, h4) { color: var(--ink); font-weight: 700; }
+.aiText li + li { margin-top: .35em; }
+.aiText li > p { margin: .25em 0; }
+.aiText hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
+.aiText :not(pre) > code { background: var(--sub); padding: .1em .3em; border-radius: 4px; }
+.gallery .aiText { font-size: inherit; line-height: 1.55; }
+.streamText > :last-child:is(p,h1,h2,h3,h4)::after,
+.streamText > :last-child:is(ol,ul) > li:last-child::after {
   content: "";
   display: inline-block;
-  width: 3px;
-  height: 1em;
-  margin-left: 3px;
-  vertical-align: text-bottom;
+  width: .4em;
+  height: .9em;
+  margin-left: .2em;
+  border-radius: 2px;
+  vertical-align: -.06em;
   background: var(--orange);
+  animation: answerPulse .75s ease-in-out infinite alternate;
+}
+@keyframes answerPulse { to { opacity: .2; } }
+@media (prefers-reduced-motion: reduce) {
+  .studio .streamText ::after, .studio .thread article { animation: none !important; }
 }
 .studio button.answerFigure {
   display: grid;
