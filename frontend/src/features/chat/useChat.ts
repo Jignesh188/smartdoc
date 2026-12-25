@@ -233,11 +233,35 @@ export function useChat(workspace: WorkspaceItem | null,
   }, []);
 
   function removeEvidence(id: string) {
-    setTurns((prev) => prev.map((turn) => ({
-      ...turn,
-      retrieved_chunks: turn.retrieved_chunks?.filter((c) => c.source_id !== id),
-      citations: turn.citations?.filter((c) => c.source_id !== id),
-    })));
+    const codeSplit = /(^ *```[^\n]*\n[\s\S]*?(?:^ *```[ \t]*$|(?![\s\S]))|^ *~~~[^\n]*\n[\s\S]*?(?:^ *~~~[ \t]*$|(?![\s\S]))|`+[^`\n]+`+)/gm;
+    setTurns((prev) =>
+      prev.map((turn) => {
+        const removedIndices = new Set(
+          (turn.citations ?? [])
+            .filter((c) => c.source_id === id)
+            .map((c) => c.index),
+        );
+        const content =
+          removedIndices.size > 0
+            ? turn.content
+                .split(codeSplit)
+                .map((part, i) =>
+                  i % 2
+                    ? part
+                    : part.replace(/\[(\d+)\](?!\()/g, (match, numStr: string) =>
+                        removedIndices.has(Number(numStr)) ? "[source removed]" : match,
+                      ),
+                )
+                .join("")
+            : turn.content;
+        return {
+          ...turn,
+          content,
+          retrieved_chunks: turn.retrieved_chunks?.filter((c) => c.source_id !== id),
+          citations: turn.citations?.filter((c) => c.source_id !== id),
+        };
+      }),
+    );
   }
 
   const stopAsking = useCallback(() => {

@@ -33,7 +33,7 @@ export function DocumentLibrary({
         ? a.title.localeCompare(b.title)
         : sort === "File size"
           ? b.file_size_bytes - a.file_size_bytes
-          : 0,
+          : (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0),
     );
 
   const folderItems = sources.slice(0, 5).map((s) => ({
