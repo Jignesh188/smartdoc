@@ -34,10 +34,21 @@ export function usePdfUpload(workspace: WorkspaceItem | null, showChat: () => vo
 
   useEffect(() => {
     function paste(e: ClipboardEvent) {
-      if (e.clipboardData?.files.length) {
-        e.preventDefault();
-        void handleFileUpload(e.clipboardData.files);
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      ) {
+        return;
       }
+      const files = e.clipboardData?.files;
+      if (!files?.length) return;
+      const hasPdf = Array.from(files).some(
+        (file) => file.type.toLowerCase() === "application/pdf" || /\.pdf$/i.test(file.name),
+      );
+      if (!hasPdf) return;
+      e.preventDefault();
+      void handleFileUpload(files);
     }
     window.addEventListener("paste", paste);
     return () => window.removeEventListener("paste", paste);

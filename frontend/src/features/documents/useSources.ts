@@ -24,7 +24,11 @@ export function useSources(workspace: WorkspaceItem | null) {
         if (!page.more) break;
       }
       if (revision.current === start) {
-        setSources(local => Array.from(new Map([...local, ...list].map(s => [s.id, s])).values()));
+        // Replace with authoritative server list so deleted/expired docs on other tabs vanish.
+        const sorted = Array.from(new Map(list.map(s => [s.id, s])).values()).sort(
+          (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
+        );
+        setSources(sorted);
         setRefreshFailed(false);
       }
     } catch {

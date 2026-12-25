@@ -11,7 +11,10 @@ from app.services.pdf_storage import MAX_PDF_SIZE_BYTES
 async def read_pdf(request: Request, filename: str) -> bytes:
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/pdf":
         raise HTTPException(415, "Choose a PDF file.")
-    if not re.fullmatch(r"[^/\\\x00-\x1f\x7f]+\.pdf", filename, re.I):
+    if (
+        filename != filename.strip()
+        or not re.fullmatch(r"[^/\\\x00-\x1f\x7f]*[^\s./\\\x00-\x1f\x7f][^/\\\x00-\x1f\x7f]*\.pdf", filename, re.I)
+    ):
         raise HTTPException(400, "Invalid PDF filename.")
     size_error = "Please upload a PDF smaller than or equal to 4.5 MB."
     length = request.headers.get("content-length")

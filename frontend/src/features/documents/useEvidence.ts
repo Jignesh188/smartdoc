@@ -60,9 +60,10 @@ export function useEvidence(workspace: WorkspaceItem | null, setTab: (s: string)
     try {
       const groups = new Map<string, GalleryDocumentGroup>();
       const url = `${getApiUrl()}/api/v1/sources/images/gallery?workspace_id=${workspace.id}`;
-      for (let offset = 0; ; offset += 200) {
+      for (let offset = 0; revision === galleryRequest.current; offset += 200) {
         const res = await authFetch(`${url}&limit=200&offset=${offset}`);
         if (!res.ok) throw new Error();
+        if (revision !== galleryRequest.current) return;
         const page: GalleryDocumentGroup[] = await res.json();
         let count = 0;
         for (const group of page) {

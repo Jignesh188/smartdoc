@@ -34,7 +34,23 @@ export function useChat(workspace: WorkspaceItem | null,
   activeRequest: React.RefObject<AbortController | null>, showChat: () => void) {
   const sessionRequest = useRef(0);
   const [question, setQuestion] = useState("");
-  const [topK, setTopK] = useState(6);
+  const [topK, setTopKState] = useState<number>(() => {
+    if (typeof window === "undefined") return 6;
+    try {
+      const saved = Number(window.localStorage.getItem("smartdoc_top_k"));
+      return saved >= 1 && saved <= 20 ? saved : 6;
+    } catch {
+      return 6;
+    }
+  });
+  const setTopK = useCallback((value: number) => {
+    setTopKState(value);
+    try {
+      window.localStorage.setItem("smartdoc_top_k", String(value));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [asking, setAsking] = useState(false);
@@ -200,6 +216,22 @@ export function useChat(workspace: WorkspaceItem | null,
     if (sessionId === id && revision === sessionRequest.current) handleNewChat();
   }
 
+  const renameSession = useCallback(async (id: string, title: string): Promise<void> => {
+    const cleaned = title.trim();
+    if (!cleaned) throw new Error("Title cannot be empty.");
+    const res = await authFetch(`${getApiUrl()}/api/v1/chat/sessions/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: cleaned }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(typeof body?.detail === "string" ? body.detail : "Could not rename conversation.");
+    }
+    const updated: ChatSessionItem = await res.json();
+    setChatSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  }, []);
+
   function removeEvidence(id: string) {
     setTurns((prev) => prev.map((turn) => ({
       ...turn,
@@ -231,7 +263,7 @@ export function useChat(workspace: WorkspaceItem | null,
     question, setQuestion, topK, setTopK, asking, historyFailed, loadingMessages,
     thinkingLabel: THINKING_STATES[thinkingState],
     thinkingSteps: THINKING_STATES.slice(0, thinkingState + 1).map((s) => s.replace(/\.\.\.$/, "")),
-    removeSession, removeEvidence,
+    removeSession, renameSession, removeEvidence,
     getRevision: () => sessionRequest.current,
   };
 }

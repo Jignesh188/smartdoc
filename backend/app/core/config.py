@@ -37,10 +37,9 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = Field(default=1440, gt=0)
 
     CRON_SECRET: str = Field(default="", repr=False)
+    TRUSTED_PROXY_HEADER: str = ""
 
-    # Legacy storage paths
-    UPLOAD_DIR: str = str(_RUNTIME_BASE / "uploads")
-    EXTRACTED_IMAGES_DIR: str = str(_RUNTIME_BASE / "extracted_images")
+    # Runtime log path
     LOG_DIR: str = str(_RUNTIME_BASE / "logs")
 
     # Groq Reasoning Model
@@ -78,6 +77,20 @@ class Settings(BaseSettings):
             raise ValueError("Configure JWT_SECRET_KEY with a random secret of at least 32 characters.")
         if self.is_production and self.LOG_LEVEL.upper() in {"DEBUG", "NOTSET"}:
             self.LOG_LEVEL = "INFO"
+        if self.is_production:
+            missing = []
+            if not self.CRON_SECRET.strip():
+                missing.append("CRON_SECRET")
+            if not self.MONGODB_URI.strip() or self.MONGODB_URI.strip() == "mongodb://localhost:27017":
+                missing.append("MONGODB_URI")
+            if not self.GROQ_API_KEY.strip():
+                missing.append("GROQ_API_KEY")
+            if not self.GOOGLE_API_KEY.strip():
+                missing.append("GOOGLE_API_KEY")
+            if not self.PINECONE_API_KEY.strip():
+                missing.append("PINECONE_API_KEY")
+            if missing:
+                raise ValueError(f"Missing required production settings: {', '.join(missing)}.")
         for origin in self.cors_origins_list:
             parts = urlsplit(origin)
             if (parts.scheme not in {"http", "https"} or not parts.hostname or "*" in origin

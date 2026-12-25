@@ -18,3 +18,6 @@ class Collections:
     CHAT_SESSIONS = "chat_sessions"
     CHAT_MESSAGES = "chat_messages"
     RATE_LIMITS = "rate_limits"
+    PDF_CLEANUP = "pdf_cleanup"
+    PDF_PARTS = "pdf_parts"
+    PDF_IMAGES = "pdf_images"

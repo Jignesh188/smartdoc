@@ -9,8 +9,12 @@ export function selectedPdf(files: ArrayLike<File>): File {
   const file = files[0];
   if (!file.size) throw new Error("This PDF is empty.");
   if (file.size > MAX_PDF_SIZE_BYTES) throw new Error(sizeError);
-  if (!/^[^\\/\x00-\x1f\x7f]{1,251}\.pdf$/i.test(file.name) ||
-      (file.type && file.type.toLowerCase() !== "application/pdf"))
+  if (
+    file.name !== file.name.trim() ||
+    file.name.length > 255 ||
+    !/^[^\\/\x00-\x1f\x7f]*[^\s.\\/\x00-\x1f\x7f][^\\/\x00-\x1f\x7f]*\.pdf$/i.test(file.name) ||
+    (file.type && file.type.toLowerCase() !== "application/pdf")
+  )
     throw new Error("Choose a valid .pdf file.");
   return file;
 }

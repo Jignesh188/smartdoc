@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import secrets
+from collections import OrderedDict
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Path as PathParam
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
 
 from app.core.config import get_settings
 from app.api.routes import ResourceId
@@ -22,6 +22,23 @@ from app.services import pdf_storage as storage
 
 logger = get_logger("sources")
 router = APIRouter(prefix="/sources", tags=["Sources"])
+
+_PREVIEW_CACHE_MAX = 64
+_preview_cache: OrderedDict[tuple[str, str, str, int], bytes] = OrderedDict()
+
+
+def _get_cached_preview(key: tuple[str, str, str, int]) -> bytes | None:
+    data = _preview_cache.get(key)
+    if data is not None:
+        _preview_cache.move_to_end(key)
+    return data
+
+
+def _set_cached_preview(key: tuple[str, str, str, int], data: bytes) -> None:
+    _preview_cache[key] = data
+    _preview_cache.move_to_end(key)
+    while len(_preview_cache) > _PREVIEW_CACHE_MAX:
+        _preview_cache.popitem(last=False)
 
 
 async def _verify_workspace_owner(workspace_id: str, user_id: str) -> dict[str, Any]:
@@ -39,11 +56,18 @@ async def preview(source_id: ResourceId, page: int, current_user=Depends(get_cur
     source = await mongo_manager.db.sources.find_one({**owner, **storage.unexpired()})
     if not source or not storage.is_searchable(source) or page < 1 or page > source.get("page_count", 0):
         raise HTTPException(404, "Page unavailable.")
+    cache_key = (current_user["_id"], source_id, source.get("content_hash", ""), page)
+    cached = _get_cached_preview(cache_key)
+    if cached is not None:
+        return Response(cached, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, no-store"})
     try:
         original = await storage.original(source)
     except ValueError:
         raise HTTPException(404, "Original unavailable.") from None
-    return Response(await preview_page(original, page), media_type="image/jpeg",
+    rendered = await preview_page(original, page)
+    _set_cached_preview(cache_key, rendered)
+    return Response(rendered, media_type="image/jpeg",
                     headers={"Cache-Control": "private, no-store"})
 
 
@@ -91,20 +115,6 @@ async def overview(workspace_id: str = Query(min_length=1, max_length=64), offse
     docs = await db.sources.find(query).sort(
         [("created_at", -1), ("_id", -1)]).skip(offset).to_list(201)
     return {"sources": [source_out(d) for d in docs[:200]], "more": len(docs) > 200}
-
-
-@router.get("", response_model=list[SourceOut])
-async def list_sources(
-    workspace_id: str = Query(min_length=1, max_length=64),
-    limit: int = Query(default=100, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> list[SourceOut]:
-    await _verify_workspace_owner(workspace_id, current_user["_id"])
-    db = mongo_manager.db
-    cursor = db["sources"].find({"workspace_id": workspace_id, "user_id": current_user["_id"], **storage.unexpired()}).sort("created_at", -1).skip(offset)
-    docs = await cursor.to_list(length=limit)
-    return [source_out(d) for d in docs]
 
 
 @router.get("/{source_id}/pages/{page_number}/evidence", response_model=list[PageEvidenceOut])
@@ -247,18 +257,7 @@ async def serve_extracted_image(
             raise HTTPException(404, "Extracted image not found.")
         return Response(asset["data"], media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
-    # Read-only compatibility with pre-migration images.
-    base_dir = Path(get_settings().EXTRACTED_IMAGES_DIR).resolve()
-    target = (base_dir / workspace_id / source_id / filename).resolve()
-    if (
-        not image
-        or not image.get("image_path")
-        or Path(image["image_path"]).resolve() != target
-        or not target.is_relative_to(base_dir)
-        or not target.is_file()
-    ):
-        raise HTTPException(status_code=404, detail="Extracted image not found.")
-    return FileResponse(path=str(target), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(status_code=404, detail="Extracted image not found.")
 
 
 @router.delete("/{source_id}")

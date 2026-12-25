@@ -184,27 +184,33 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         req.session_id,
     )
 
-    # Fetch recent conversation history before inserting the current turn so
-    # follow-up questions have multi-turn context.
-    history_docs = await (
-        db["chat_messages"]
-        .find({"session_id": session_id, "user_id": user_id})
-        .sort([("created_at", -1), ("role", 1), ("_id", -1)])
-        .limit(6)
-        .to_list(length=6)
-    )
-    history_docs.reverse()
+    # Fetch recent conversation history only for existing sessions so new chats
+    # avoid an unnecessary round-trip to MongoDB.
+    history_docs = []
+    if req.session_id:
+        history_docs = await (
+            db["chat_messages"]
+            .find({"session_id": session_id, "user_id": user_id})
+            .sort([("created_at", -1), ("role", 1), ("_id", -1)])
+            .limit(6)
+            .to_list(length=6)
+        )
+        history_docs.reverse()
     history_messages: list[AIMessage | HumanMessage] = []
-    for msg in history_docs:
+    history_budget = 6000
+    for msg in reversed(history_docs):
         content = str(msg.get("content", "")).strip()
-        if not content:
+        if not content or history_budget <= 0:
             continue
-        if len(content) > 1500:
-            content = content[:1500].rstrip() + "..."
+        limit = min(1500, history_budget)
+        if len(content) > limit:
+            content = content[:limit].rstrip() + "..."
+        history_budget -= len(content)
         if msg.get("role") == "user":
             history_messages.append(HumanMessage(content=content))
         elif msg.get("role") == "assistant":
             history_messages.append(AIMessage(content=content))
+    history_messages.reverse()
 
     now = datetime.now(timezone.utc)
     user_msg_id = f"msg_{uuid.uuid4().hex[:16]}"
@@ -252,6 +258,8 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     context_blocks: list[str] = []
     images_in_context = 0
 
+    max_context_chars = 24000
+    used_context_chars = 0
     for match in rerank(req.question, matches, raw_by_parent):
         if len(retrieved_chunks) >= req.top_k:
             break
@@ -259,6 +267,9 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         raw = raw_by_parent.get(parent_id)
         if not raw or raw["source_id"] != match.get("source_id"):
             continue
+        raw_text = raw.get("raw_content", match.get("text", ""))
+        if context_blocks and used_context_chars + len(raw_text) > max_context_chars:
+            break
         kind = raw.get("kind", match.get("kind", "text"))
         if kind == "image":
             if images_in_context >= req.max_images:
@@ -272,7 +283,6 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         language = raw.get("language", match.get("language", "en"))
         links = raw.get("extracted_links", match.get("extracted_links", [])) or []
         image_url = raw.get("image_url")
-        raw_text = raw.get("raw_content", match.get("text", ""))
         score = round(float(match.get("score", 0.0)), 4)
 
         retrieved_chunks.append(
@@ -308,10 +318,13 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         )
 
         label = f"[{idx}] Source: {source_title} | Page: {page_number or '?'} | Type: {kind.upper()}"
-        if kind == "image":
-            context_blocks.append(f"{label}\nImage Visual Description: {raw_text}")
-        else:
-            context_blocks.append(f"{label}\n{raw_text}")
+        block = (
+            f"{label}\nImage Visual Description: {raw_text}"
+            if kind == "image"
+            else f"{label}\n{raw_text}"
+        )
+        context_blocks.append(block)
+        used_context_chars += len(block)
 
     # 3. Grounded Generation via Groq (openai/gpt-oss-20b)
     model_used = None
@@ -364,9 +377,11 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             if not answer_text.strip():
                 raise RuntimeError("Empty model response")
         except Exception as exc:
-            if model_limit(getattr(exc, "status_code", None), getattr(exc, "body", None) or exc):
-                raise ModelLimit() from None
-            raise ModelError() from None
+            status_code = getattr(exc, "status_code", None)
+            logger.warning("Groq streaming failed (%s status=%s)", type(exc).__name__, status_code)
+            if model_limit(status_code, getattr(exc, "body", None) or exc):
+                raise ModelLimit(status_code, provider="Groq") from None
+            raise ModelError(status_code, provider="Groq") from None
 
     latency_ms = int((time.perf_counter() - start_total) * 1000)
     logger.info("RAG query complete | session=%s | latency_ms=%d", session_id, latency_ms)

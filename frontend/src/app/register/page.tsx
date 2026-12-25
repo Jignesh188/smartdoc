@@ -113,7 +113,13 @@ export default function RegisterPage() {
       </aside>
       <main>
         <form onSubmit={handleSubmit}>
-          <input name="website" autoComplete="off" tabIndex={-1} aria-hidden="true" style={{ display: "none" }} />
+          <input
+            name="website"
+            autoComplete="off"
+            tabIndex={-1}
+            aria-hidden="true"
+            style={{ position: "absolute", left: "-9999px", width: "1px", height: "1px", opacity: 0, pointerEvents: "none" }}
+          />
           <div className="mobile">
             <Brand />
           </div>

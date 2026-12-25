@@ -18,12 +18,6 @@ class ModelLimit(ModelError):
     message = "Model limit reached. Please try again later."
 
 
-def hard_quota(detail):
-    return any(marker in str(detail).lower() for marker in (
-        "insufficient_quota", "quota exceeded", "quota exhausted", "billing", "payment required",
-    ))
-
-
 def model_limit(status, detail=""):
     return str(status) in ("402", "429") or any(marker in str(detail).lower() for marker in (
         "rate_limit_exceeded", "rate limit exceeded", "too many requests",

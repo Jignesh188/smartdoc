@@ -85,14 +85,14 @@ class MongoManager:
 
         # Independent collections can be checked concurrently on cold starts.
         await asyncio.gather(
-            db.pdf_cleanup.create_index("due"),
-            db.sources.create_index("caption_due", sparse=True),
-            db.pdf_images.create_index([("workspace_id", 1), ("image_hash", 1)],
+            db[Collections.PDF_CLEANUP].create_index("due"),
+            db[Collections.SOURCES].create_index("caption_due", sparse=True),
+            db[Collections.PDF_IMAGES].create_index([("workspace_id", 1), ("image_hash", 1)],
                                        partialFilterExpression={"caption": {"$exists": True}}),
             *(collection.create_indexes([
                 IndexModel([("source_id", ASCENDING)]),
                 IndexModel([("delete_at", ASCENDING)], expireAfterSeconds=0),
-            ]) for collection in (db.pdf_parts, db.pdf_images)),
+            ]) for collection in (db[Collections.PDF_PARTS], db[Collections.PDF_IMAGES])),
         )
 
         await db[Collections.DOCUMENT_CHUNKS].create_indexes([

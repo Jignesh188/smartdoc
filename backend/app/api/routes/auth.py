@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pymongo.errors import DuplicateKeyError
 
-from app.core.config import get_settings
 from app.services.pdf_storage import delete_workspace_data
 from app.core.database import mongo_manager
 from app.core.logger import get_logger
@@ -176,11 +173,6 @@ async def session_status(request: Request, profile: bool = False) -> dict[str, A
     return {"authenticated": True}
 
 
-@router.get("/me", response_model=UserOut)
-async def get_me(current_user: dict[str, Any] = Depends(get_current_user)) -> UserOut:
-    return _to_user_out(current_user)
-
-
 @router.delete("/me")
 async def delete_my_account(
     response: Response,
@@ -189,7 +181,6 @@ async def delete_my_account(
     """Delete the authenticated user's account, workspaces, vectors, files, and chat history."""
     db = mongo_manager.db
     user_id = current_user["_id"]
-    settings = get_settings()
 
     workspaces = await db[Collections.WORKSPACES].find(
         {"user_id": user_id}, {"pinecone_namespace": 1}
@@ -199,11 +190,6 @@ async def delete_my_account(
         ns = ws.get("pinecone_namespace")
         if ns:
             await pinecone_manager.delete_namespace(ns)
-        ws_id = ws["_id"]
-        for base_dir in (settings.UPLOAD_DIR, settings.EXTRACTED_IMAGES_DIR):
-            ws_dir = Path(base_dir) / ws_id
-            if ws_dir.exists():
-                shutil.rmtree(ws_dir, ignore_errors=True)
 
     logger.info("Deleted account and queued provider cleanup user_id=%s", user_id)
     clear_auth_cookie(response)

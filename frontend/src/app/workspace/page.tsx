@@ -2,46 +2,35 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrandMark, studio } from "../Brand";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   Image as ImageIcon,
   MessageSquare,
   BookOpen,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Copy,
   FileText,
   FolderOpen,
   Layers,
   Menu,
-  Trash2,
   Upload,
-  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import {
-  Attachment01Icon,
-  File02Icon,
-  Tick02Icon,
-  AlertCircleIcon,
-} from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
+import { Attachment01Icon, File02Icon } from "@hugeicons/core-free-icons";
 import PromptBar from "@/components/rb/PromptBar";
 import ThoughtLine from "@/components/rb/ThoughtLine";
-import SwipeToast from "@/components/rb/SwipeToast";
 import StatusMark from "@/components/rb/StatusMark";
-import JellyRadio from "@/components/rb/JellyRadio";
 import HoldButton from "@/components/rb/HoldButton";
 import { AppSidebar } from "@/components/rb/AppSidebar";
 import { useDeletion } from "@/features/workspace/useDeletion";
 import { WorkspaceSettings } from "@/features/workspace/WorkspaceSettings";
 import { DocumentLibrary } from "@/features/documents/DocumentLibrary";
+import { DocumentPreviewDialog } from "@/features/documents/DocumentPreviewDialog";
+import { EvidencePanel } from "@/features/documents/EvidencePanel";
 import { ImageGallery } from "@/features/documents/ImageGallery";
-import { SourceStatus, formatFileSize } from "@/features/documents/SourceStatus";
+import { ImageLightboxDialog } from "@/features/documents/ImageLightboxDialog";
 import { Dialog } from "@/components/Dialog";
+import { ToastStack, type ToastItem } from "@/components/ToastStack";
 import { AuthenticatedImage } from "@/components/AuthenticatedImage";
 import { useWorkspaceSession } from "@/features/session/useWorkspaceSession";
 import { useChat } from "@/features/chat/useChat";
@@ -60,14 +49,9 @@ export default function WorkspacePage() {
   const [tab, setTab] = useState("All"),
     [zoom, setZoom] = useState(1);
   const [copied, setCopied] = useState("");
-  const [toasts, setToasts] = useState<
-    Array<{
-      id: number;
-      title: string;
-      description?: string;
-      tone?: "accent" | "success" | "error";
-    }>
-  >([]);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const pushToast = useCallback(
     (
       title: string,
@@ -115,14 +99,35 @@ export default function WorkspacePage() {
   const activeRequest = useRef<AbortController | null>(null);
   useEffect(() => () => activeRequest.current?.abort(), []);
 
-  const { user, workspace, authChecking, authError, handleLogout } = useWorkspaceSession(activeRequest);
+  const {
+    user,
+    workspaces,
+    workspace,
+    authChecking,
+    authError,
+    handleLogout,
+    selectWorkspace,
+    createWorkspace,
+    deleteWorkspace,
+    deleteAccount,
+  } = useWorkspaceSession(activeRequest);
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+  const [renameError, setRenameError] = useState("");
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [destructiveAction, setDestructiveAction] = useState<
+    | { kind: "workspace"; id: string; title: string }
+    | { kind: "account"; title: string }
+    | null
+  >(null);
+  const [destructiveError, setDestructiveError] = useState("");
+  const [destructiveBusy, setDestructiveBusy] = useState(false);
   const showChat = useCallback(() => {
     setActiveView("chat");
     setIsSidebarOpen(false);
   }, []);
   const {
     sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, stopAsking, question, setQuestion,
-    topK, setTopK, asking, historyFailed, loadingMessages, thinkingLabel, thinkingSteps, removeSession,
+    topK, setTopK, asking, historyFailed, loadingMessages, thinkingLabel, thinkingSteps, removeSession, renameSession,
     removeEvidence, getRevision,
   } = useChat(workspace, activeRequest, showChat);
   const { sources, refreshFailed, fetchSources, updateSource, removeSource } = useSources(workspace);
@@ -408,13 +413,30 @@ export default function WorkspacePage() {
   );
   return (
     <div
-      className={studio + " shell"}
+      className={studio + " shell" + (dragging ? " is-dragging" : "")}
+      onDragEnter={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          dragDepth.current += 1;
+          setDragging(true);
+        }
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
         handleFileUpload(e.dataTransfer.files);
       }}
     >
+      {dragging && (
+        <div className="dropOverlay" aria-hidden="true">
+          Drop a PDF to upload it to {workspace?.name || "your workspace"}
+        </div>
+      )}
       <input
         hidden
         ref={fileInputRef}
@@ -439,6 +461,10 @@ export default function WorkspacePage() {
         sessionListFailed={sessionListFailed}
         onRetrySessions={fetchSessions}
         onLoadSession={loadSession}
+        onRenameSession={(s) => {
+          setRenameError("");
+          setRenaming({ id: s.id, title: s.title });
+        }}
         onDeleteSession={(s) =>
           setPendingDelete({ id: s.id, title: s.title, kind: "conversation" })
         }
@@ -601,130 +627,56 @@ export default function WorkspacePage() {
             }} />
         )}
         {activeView === "settings" && (
-          <WorkspaceSettings user={user} workspace={workspace} topK={topK}
-            setTopK={setTopK} handleLogout={handleLogout} usage={usage}
-            onNotify={(title, description) => pushToast(title, description, "success")} />
+          <WorkspaceSettings
+            user={user}
+            workspaces={workspaces}
+            workspace={workspace}
+            onSelectWorkspace={(ws) => {
+              selectWorkspace(ws);
+              handleNewChat();
+              setDetail("");
+              setEvidenceViewer(null);
+            }}
+            onCreateWorkspace={async (name, description) => {
+              const created = await createWorkspace(name, description);
+              handleNewChat();
+              setDetail("");
+              setEvidenceViewer(null);
+              return created;
+            }}
+            onDeleteWorkspace={(ws) => {
+              setDestructiveError("");
+              setDestructiveAction({ kind: "workspace", id: ws.id, title: ws.name });
+            }}
+            onDeleteAccount={() => {
+              setDestructiveError("");
+              setDestructiveAction({ kind: "account", title: user?.email || "your account" });
+            }}
+            topK={topK}
+            setTopK={setTopK}
+            handleLogout={handleLogout}
+            usage={usage}
+            onNotify={(title, description) => pushToast(title, description, "success")}
+          />
         )}
         <nav className="mobile tabs">{nav}</nav>
       </main>
       {ev && (
-        <aside className="evidence">
-          <header className="row">
-            <strong>{ev.source_title}</strong>
-            <button
-              aria-label="Close evidence"
-              onClick={() => setEvidenceViewer(null)}
-            >
-              <X />
-            </button>
-          </header>
-          <small>
-            Citation [{evidenceViewer?.citationIndex}] · Page {ev.page_number} ·{" "}
-            {ev.score > 0 ? `${(ev.score * 100).toFixed(1)}% similarity` : "Keyword match"}
-          </small>
-          <div className="filters">
-            <JellyRadio
-              ariaLabel="Filter evidence"
-              items={["All", "Text", "Tables", "Images", "Preview"]}
-              value={tab}
-              onChange={(val) => setTab(val)}
-              size="sm"
-              chipColor="#ECECE5"
-              activeColor="#302B28"
-              textColor="#302B28"
-              activeTextColor="#FAFAF8"
-              swell={0.1}
-              barge={2}
-              gap={6}
-            />
-          </div>
-          {tab === "Preview" ? (
-            <>
-              {zoomControls}
-              {preview(ev.source_id, ev.page_number || 1)}
-              <button
-                onClick={() => inspect(ev.source_id, ev.page_number || 1)}
-              >
-                Open full viewer
-              </button>
-            </>
-          ) : (
-            <>
-              <blockquote>{ev.kind === "image"
-                ? <AiText text={ev.full_content || ev.content_preview} />
-                : ev.full_content || ev.content_preview}</blockquote>
-              {ev.extracted_links
-                ?.filter((x) => /^https?:\/\//i.test(x))
-                .map((x) => (
-                  <a
-                    className="block"
-                    href={x}
-                    key={x}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {x}
-                  </a>
-                ))}
-              <h3>Page context</h3>
-              {loadingPageEvidence ? (
-                <div className="evidenceEmpty">
-                  <StatusMark status="running" size={16} color="#F43E01" label="Loading page evidence…" strike={false} />
-                </div>
-              ) : (
-                pageEvidence
-                  .filter(
-                    (x) =>
-                      tab === "All" || tab.toLowerCase().startsWith(x.kind),
-                  )
-                  .map((x) => (
-                    <div className="reading card" key={x.parent_id}>
-                      {x.image_url && (
-                        <AuthenticatedImage
-                          src={x.image_url}
-                          alt="Page figure"
-                        />
-                      )}
-                      {x.kind === "table" ? (
-                        <>
-                          <ReactMarkdown
-                            remarkPlugins={[remarkGfm]}
-                            components={{ img: () => null }}
-                          >
-                            {x.raw_content}
-                          </ReactMarkdown>
-                          <button
-                            onClick={() => copy(x.raw_content, x.parent_id)}
-                          >
-                            <Copy />
-                            {copied === x.parent_id ? "Copied" : "Copy table"}
-                          </button>
-                          <button
-                            onClick={() =>
-                              ask(
-                                "Explain the table on page " +
-                                  x.page_number +
-                                  " of " +
-                                  x.source_title,
-                              )
-                            }
-                          >
-                            Ask about table
-                          </button>
-                        </>
-                      ) : (
-                        x.kind === "image" ? <AiText text={x.raw_content} /> : x.raw_content
-                      )}
-                    </div>
-                  ))
-              )}
-              {!loadingPageEvidence &&
-                !pageEvidence.some(
-                  (x) => tab === "All" || tab.toLowerCase().startsWith(x.kind),
-                ) && <p>No additional evidence available.</p>}
-            </>
-          )}
-        </aside>
+        <EvidencePanel
+          chunk={ev}
+          citationIndex={evidenceViewer?.citationIndex}
+          tab={tab}
+          setTab={setTab}
+          zoomControls={zoomControls}
+          renderPreview={preview}
+          pageEvidence={pageEvidence}
+          loadingPageEvidence={loadingPageEvidence}
+          copied={copied}
+          onCopy={(value, key) => void copy(value, key)}
+          onAsk={ask}
+          onInspect={inspect}
+          onClose={() => setEvidenceViewer(null)}
+        />
       )}
       {search !== null && (
         <Dialog label="Search conversations" close={() => setSearch(null)}>
@@ -759,67 +711,113 @@ export default function WorkspacePage() {
         </Dialog>
       )}
       {selected && (
-        <Dialog wide label={selected.title} close={() => setDetail("")}>
-          <small>
-            {formatFileSize(selected)} · {selected.page_count} pages ·{" "}
-            {selected.detected_language.toUpperCase()} · {selected.chunk_count}{" "}
-            indexed chunks
-          </small>
-          <SourceStatus source={selected} />
-          {selected.warnings?.map((w) => (
-            <p key={w}>{w}</p>
-          ))}
-          <div className="row controls">
-            <button
-              className="primary"
-              disabled={selected.status !== "indexed"}
-              onClick={() => ask("In " + selected.title + ", ")}
-            >
-              Ask questions
-            </button>
-            <button
-              disabled={!!deletingId}
-              onClick={() => setPendingDelete({ id: selected.id, title: selected.title, kind: "document" })}
-            >
-              <Trash2 />
-              Delete document
-            </button>
-          </div>
+        <DocumentPreviewDialog
+          source={selected}
+          page={page}
+          setPage={setPage}
+          deletingId={deletingId}
+          zoomControls={zoomControls}
+          renderPreview={preview}
+          onAsk={ask}
+          onDelete={(src) => setPendingDelete({ id: src.id, title: src.title, kind: "document" })}
+          onClose={() => setDetail("")}
+        />
+      )}
+      {renaming && (
+        <Dialog label="Rename conversation" close={() => !renameSaving && setRenaming(null)}>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (renameSaving) return;
+              setRenameSaving(true);
+              setRenameError("");
+              try {
+                await renameSession(renaming.id, renaming.title);
+                pushToast("Conversation renamed", renaming.title.trim(), "success");
+                setRenaming(null);
+              } catch (err) {
+                setRenameError(err instanceof Error ? err.message : "Could not rename conversation.");
+              } finally {
+                setRenameSaving(false);
+              }
+            }}
+          >
+            <input
+              autoFocus
+              aria-label="Conversation title"
+              maxLength={150}
+              value={renaming.title}
+              onChange={(e) => setRenaming({ ...renaming, title: e.target.value })}
+            />
+            {renameError && <p className="deleteError" role="alert">{renameError}</p>}
+            <div className="deleteActions">
+              <button type="button" className="outlined" disabled={renameSaving} onClick={() => setRenaming(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="primary" disabled={renameSaving || !renaming.title.trim()}>
+                {renameSaving ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {destructiveAction && (
+        <Dialog
+          destructive
+          label={destructiveAction.kind === "account" ? "Delete account?" : "Delete workspace?"}
+          close={() => !destructiveBusy && setDestructiveAction(null)}
+        >
+          <p className="deleteTitle">{destructiveAction.title}</p>
           <p>
-            {selected.text_chunk_count} text chunks ·{" "}
-            {selected.table_chunk_count} table chunks ·{" "}
-            {selected.image_chunk_count} image chunks
+            {destructiveAction.kind === "account"
+              ? "This will permanently delete your account, all workspaces, uploaded PDFs, indexed vectors, and chat history."
+              : "This will permanently delete this workspace and all its PDFs, vectors, and conversations."}
           </p>
-          {selected.delete_at && (
-            <small>
-              Auto-deletes {new Date(selected.delete_at).toLocaleString()}
-            </small>
-          )}
-          {!!selected.page_count && selected.status === "indexed" && (
-            <>
-              <div className="row controls">
-                <div className="inline">
-                  <button
-                    disabled={page <= 1}
-                    aria-label="Previous page"
-                    onClick={() => setPage(page - 1)}
-                  >
-                    <ChevronLeft />
-                  </button>
-                  Page {page} of {selected.page_count}
-                  <button
-                    disabled={page >= selected.page_count}
-                    aria-label="Next page"
-                    onClick={() => setPage(page + 1)}
-                  >
-                    <ChevronRight />
-                  </button>
-                </div>
-                {zoomControls}
-              </div>
-              {preview(selected.id, page)}
-            </>
-          )}
+          {destructiveError && <p className="deleteError" role="alert">{destructiveError}</p>}
+          <div className="deleteActions">
+            <button autoFocus className="outlined" disabled={destructiveBusy} onClick={() => setDestructiveAction(null)}>
+              Cancel
+            </button>
+            <HoldButton
+              size="sm"
+              radius={10}
+              backgroundColor="#ECECE5"
+              fillColor="#B3261E"
+              textColor="#302B28"
+              fillTextColor="#FAFAF8"
+              holdTime={1200}
+              doneLabel="Deleting…"
+              resetAfter={0}
+              disabled={destructiveBusy}
+              onHold={() => {
+                if (destructiveBusy) return;
+                setDestructiveBusy(true);
+                setDestructiveError("");
+                const action = destructiveAction;
+                const task =
+                  action.kind === "account"
+                    ? deleteAccount()
+                    : deleteWorkspace(action.id).then(() => {
+                        handleNewChat();
+                        setDetail("");
+                        setEvidenceViewer(null);
+                        setDestructiveAction(null);
+                        pushToast("Workspace deleted", action.title, "success");
+                      });
+                void task
+                  .catch((err) => {
+                    setDestructiveError(err instanceof Error ? err.message : "Deletion failed.");
+                  })
+                  .finally(() => setDestructiveBusy(false));
+              }}
+            >
+              {destructiveBusy
+                ? "Deleting…"
+                : destructiveAction.kind === "account"
+                  ? "Hold to delete account"
+                  : "Hold to delete workspace"}
+            </HoldButton>
+          </div>
         </Dialog>
       )}
       {pendingDelete && (
@@ -854,84 +852,20 @@ export default function WorkspacePage() {
         </Dialog>
       )}
       {lightboxImage && (
-        <Dialog
-          wide
-          label={
-            "Figure " +
-            (lightboxImage.indexInDoc + 1) +
-            " · " +
-            lightboxImage.item.source_title
-          }
-          close={() => setLightboxImage(null)}
-        >
-          {zoomControls}
-          <div className="preview">
-            <div style={{ width: zoom * 100 + "%" }}>
-              <AuthenticatedImage
-                src={lightboxImage.item.image_url}
-                alt="Expanded figure"
-              />
-            </div>
-          </div>
-          <AiText text={lightboxImage.item.caption} />
-          <button
-            onClick={() =>
-              inspect(
-                lightboxImage.item.source_id,
-                lightboxImage.item.page_number || 1,
-              )
-            }
-          >
-            Open source document
-          </button>
-          <button
-            onClick={() =>
-              ask(
-                "Explain the figure on page " +
-                  lightboxImage.item.page_number +
-                  " of " +
-                  lightboxImage.item.source_title,
-              )
-            }
-          >
-            Ask about image
-          </button>
-        </Dialog>
+        <ImageLightboxDialog
+          item={lightboxImage.item}
+          indexInDoc={lightboxImage.indexInDoc}
+          zoom={zoom}
+          zoomControls={zoomControls}
+          onInspect={inspect}
+          onAsk={ask}
+          onClose={() => setLightboxImage(null)}
+        />
       )}
-      {toasts.length > 0 && (
-        <div className="toastStack" aria-live="polite">
-          {toasts.map((t) => (
-            <SwipeToast
-              key={t.id}
-              inline
-              title={t.title}
-              description={t.description}
-              duration={t.tone === "error" ? 5000 : 2800}
-              background="#302B28"
-              color="#FAFAF8"
-              fuseColor={
-                t.tone === "success"
-                  ? "#22c55e"
-                  : t.tone === "error"
-                    ? "#B3261E"
-                    : "#F43E01"
-              }
-              icon={
-                t.tone === "success" ? (
-                  <HugeiconsIcon icon={Tick02Icon} size={18} strokeWidth={2.2} />
-                ) : t.tone === "error" ? (
-                  <HugeiconsIcon icon={AlertCircleIcon} size={18} strokeWidth={2} />
-                ) : undefined
-              }
-              closeButton
-              pauseOnHover
-              onClose={() =>
-                setToasts((prev) => prev.filter((item) => item.id !== t.id))
-              }
-            />
-          ))}
-        </div>
-      )}
+      <ToastStack
+        toasts={toasts}
+        onClose={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
+      />
     </div>
   );
 }

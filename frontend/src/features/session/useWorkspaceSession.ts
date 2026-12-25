@@ -6,9 +6,11 @@ import type { UserProfile, WorkspaceItem } from "@/types";
 export function useWorkspaceSession(activeRequest: React.RefObject<AbortController | null>) {
   const router = useRouter();
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceItem | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authError, setAuthError] = useState(false);
+
   const handleLogout = useCallback(async () => {
     activeRequest.current?.abort();
     activeRequest.current = null;
@@ -16,6 +18,66 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     const confirmed = await logoutSession();
     router.replace(confirmed ? "/login" : "/login?logout=unconfirmed");
   }, [router, activeRequest]);
+
+  const selectWorkspace = useCallback((ws: WorkspaceItem) => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setWorkspace(ws);
+  }, [activeRequest]);
+
+  const createWorkspace = useCallback(async (name: string, description = ""): Promise<WorkspaceItem> => {
+    const cleaned = name.trim();
+    if (!cleaned) throw new Error("Workspace name cannot be empty.");
+    const res = await authFetch(`${getApiUrl()}/api/v1/workspaces`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: cleaned, description: description.trim() }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(typeof body?.detail === "string" ? body.detail : "Could not create workspace.");
+    }
+    const created: WorkspaceItem = await res.json();
+    setWorkspaces((prev) => [...prev, created]);
+    selectWorkspace(created);
+    return created;
+  }, [selectWorkspace]);
+
+  const deleteWorkspace = useCallback(async (id: string): Promise<void> => {
+    const res = await authFetch(`${getApiUrl()}/api/v1/workspaces/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(typeof body?.detail === "string" ? body.detail : "Could not delete workspace.");
+    }
+    setWorkspaces((prev) => {
+      const next = prev.filter((w) => w.id !== id);
+      if (workspace?.id === id) {
+        activeRequest.current?.abort();
+        activeRequest.current = null;
+        setWorkspace(next[0] ?? null);
+      }
+      return next;
+    });
+  }, [workspace, activeRequest]);
+
+  const deleteAccount = useCallback(async (): Promise<void> => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    const res = await authFetch(`${getApiUrl()}/api/v1/auth/me`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error(typeof body?.detail === "string" ? body.detail : "Could not delete account.");
+    }
+    setAuthChecking(true);
+    router.replace("/login");
+  }, [router, activeRequest]);
+
   useEffect(() => {
     const endSession = () => {
       activeRequest.current?.abort();
@@ -51,6 +113,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
         if (!list.length) throw new Error();
         if (!signal.aborted) {
           setUser(profile);
+          setWorkspaces(list);
           setWorkspace(list[0]);
           setAuthChecking(false);
           refreshIfDue();
@@ -70,5 +133,16 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     };
   }, [router, activeRequest]);
 
-  return { user, workspace, authChecking, authError, handleLogout };
+  return {
+    user,
+    workspaces,
+    workspace,
+    authChecking,
+    authError,
+    handleLogout,
+    selectWorkspace,
+    createWorkspace,
+    deleteWorkspace,
+    deleteAccount,
+  };
 }

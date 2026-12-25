@@ -174,13 +174,11 @@ class PineconeManager:
         return matches
 
     async def delete_by_source(self, namespace: str, source_id: str) -> None:
-        """Delete all vectors belonging to a specific source_id (fallback for pod indexes)."""
-        settings = get_settings()
-        pc = self._get_client()
-        existing = await asyncio.to_thread(lambda: [idx.name for idx in pc.list_indexes()])
-        if settings.PINECONE_INDEX_NAME not in existing:
+        """Delete all vectors belonging to a specific source_id."""
+        try:
+            index = await asyncio.to_thread(self.ensure_index, 0)
+        except NotFoundException:
             return
-        index = pc.Index(settings.PINECONE_INDEX_NAME)
         await asyncio.to_thread(
             index.delete,
             filter={"source_id": {"$eq": source_id}},
@@ -193,14 +191,11 @@ class PineconeManager:
         if not self.is_configured():
             return
         try:
-            settings = get_settings()
-            pc = self._get_client()
-            existing = await asyncio.to_thread(lambda: [idx.name for idx in pc.list_indexes()])
-            if settings.PINECONE_INDEX_NAME not in existing:
-                return
-            index = pc.Index(settings.PINECONE_INDEX_NAME)
+            index = await asyncio.to_thread(self.ensure_index, 0)
             await asyncio.to_thread(index.delete, delete_all=True, namespace=namespace)
             logger.info("Deleted Pinecone namespace=%s", namespace)
+        except NotFoundException:
+            return
         except Exception as exc:
             logger.warning("Pinecone namespace delete warning namespace=%s: %s", namespace, type(exc).__name__)
 

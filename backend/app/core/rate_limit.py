@@ -19,6 +19,14 @@ def _extract_client_ip(request: Request) -> str:
             return str(ipaddress.ip_address(forwarded))
         except ValueError:
             pass
+    from app.core.config import get_settings
+    proxy_header = get_settings().TRUSTED_PROXY_HEADER.strip().lower()
+    if proxy_header:
+        forwarded = request.headers.get(proxy_header, "").split(",")[0].strip()
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
     if request.client and request.client.host:
         return request.client.host
     return "unknown"

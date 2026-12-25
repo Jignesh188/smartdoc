@@ -206,12 +206,13 @@
   white-space: nowrap;
 }
 
-.app-sb__session-del {
+.app-sb__session-del,
+.app-sb__session-edit {
   flex: none;
   width: 28px !important;
   height: 28px !important;
   padding: 0 !important;
-  margin-right: 3px;
+  margin-right: 2px;
   border-radius: 7px !important;
   justify-content: center !important;
   color: var(--muted, #66615C);
@@ -221,8 +222,15 @@
 }
 .app-sb__session:hover .app-sb__session-del,
 .app-sb__session:focus-within .app-sb__session-del,
-.app-sb__session.is-selected .app-sb__session-del {
+.app-sb__session.is-selected .app-sb__session-del,
+.app-sb__session:hover .app-sb__session-edit,
+.app-sb__session:focus-within .app-sb__session-edit,
+.app-sb__session.is-selected .app-sb__session-edit {
   opacity: 0.65;
+}
+.app-sb__session-edit:hover {
+  opacity: 1 !important;
+  color: var(--ink, #302B28);
 }
 .app-sb__session-del:hover {
   opacity: 1 !important;

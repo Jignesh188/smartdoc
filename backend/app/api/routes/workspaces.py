@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import shutil
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.core.config import get_settings
 from app.services.pdf_storage import delete_workspace_data, unexpired
 from app.api.routes import ResourceId
 from app.core.database import mongo_manager
@@ -112,11 +109,5 @@ async def delete_workspace(
 
     await delete_workspace_data(current_user["_id"], workspace_id=workspace_id)
     await pinecone_manager.delete_namespace(ws["pinecone_namespace"])
-
-    settings = get_settings()
-    for base_dir in (settings.UPLOAD_DIR, settings.EXTRACTED_IMAGES_DIR):
-        ws_dir = Path(base_dir) / workspace_id
-        if ws_dir.exists():
-            shutil.rmtree(ws_dir, ignore_errors=True)
 
     return {"status": "deleted", "workspace_id": workspace_id}

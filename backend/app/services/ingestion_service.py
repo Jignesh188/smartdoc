@@ -89,7 +89,18 @@ async def check_index():
         raise HTTPException(503, "Cannot reach the Pinecone index. Check availability and access.") from None
 
 
-_vision_slots = asyncio.Semaphore(get_settings().MAX_CONCURRENT_IMAGE_CAPTIONS)
+_vision_slots_by_loop: dict[int, asyncio.Semaphore] = {}
+
+
+def get_vision_slots() -> asyncio.Semaphore:
+    """Return a per-event-loop semaphore sized from settings (safe across loops & tests)."""
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    sem = _vision_slots_by_loop.get(key)
+    if sem is None:
+        sem = asyncio.Semaphore(get_settings().MAX_CONCURRENT_IMAGE_CAPTIONS)
+        _vision_slots_by_loop[key] = sem
+    return sem
 
 
 async def describe(images, source):
@@ -119,7 +130,7 @@ async def describe(images, source):
             for key in pending:
                 elem = images[key]
                 try:
-                    async with _vision_slots:
+                    async with get_vision_slots():
                         if blocked:
                             return
                         caption = await caption_single_image(client, elem.image_data, elem.page_number)

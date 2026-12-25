@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   MessageSquare,
+  Pencil,
   Search,
   Settings,
   SquarePen,
@@ -34,6 +35,7 @@ interface AppSidebarProps {
   sessionListFailed: boolean;
   onRetrySessions: () => void;
   onLoadSession: (session: ChatSessionItem) => void;
+  onRenameSession?: (session: ChatSessionItem) => void;
   onDeleteSession: (session: ChatSessionItem) => void;
   initials: string;
   userName?: string;
@@ -59,6 +61,7 @@ export function AppSidebar({
   sessionListFailed,
   onRetrySessions,
   onLoadSession,
+  onRenameSession,
   onDeleteSession,
   initials,
   userName,
@@ -182,6 +185,16 @@ export function AppSidebar({
                   >
                     <span>{s.title}</span>
                   </button>
+                  {onRenameSession && (
+                    <button
+                      type="button"
+                      className="app-sb__session-edit"
+                      aria-label="Rename conversation"
+                      onClick={() => onRenameSession(s)}
+                    >
+                      <Pencil size={13} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="app-sb__session-del"

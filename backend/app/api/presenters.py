@@ -2,7 +2,6 @@
 from typing import Any
 
 from app.models.schemas import SourceOut
-from app.services import pdf_storage as storage
 
 
 def source_out(doc: dict[str, Any]) -> SourceOut:

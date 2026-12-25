@@ -63,7 +63,7 @@ async def _repair(source, lease, key):
     caption = asset.get("caption")
     if not caption:
         async with httpx.AsyncClient(timeout=httpx.Timeout(40, connect=8)) as client:
-            async with jobs._vision_slots:
+            async with jobs.get_vision_slots():
                 caption = await jobs.caption_single_image(client, asset["data"], elements[0].page_number)
         if not jobs.valid_caption(caption):
             raise ValueError("Empty caption")
@@ -137,10 +137,14 @@ async def recover_one():
 
 
 async def run():
+    idle_delay = 20
     while True:
         try:
             if await recover_one():
+                idle_delay = 20
                 continue
+            idle_delay = min(120, idle_delay * 2)
         except Exception as exc:
             logger.warning("Image recovery deferred (%s)", type(exc).__name__)
-        await asyncio.sleep(20)
+            idle_delay = min(120, idle_delay * 2)
+        await asyncio.sleep(idle_delay)

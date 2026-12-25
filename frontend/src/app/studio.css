@@ -1234,3 +1234,37 @@ dialog .controls,
   --line-soft: #322E2B;
   --soft: #3A231B;
 }
+
+/* Studio density overrides */
+.studio.shell[data-density="compact"] .card {
+  padding: 12px 14px;
+}
+.studio.shell[data-density="compact"] .sf8-row {
+  padding: 10px 0;
+}
+.studio.shell[data-density="spacious"] .card {
+  padding: 24px 26px;
+}
+.studio.shell[data-density="spacious"] .sf8-row {
+  padding: 18px 0;
+}
+
+/* Visual drag-and-drop overlay */
+.studio.shell.is-dragging {
+  position: relative;
+}
+.dropOverlay {
+  position: fixed;
+  inset: 14px;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent, #F43E01);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--paper, #F3F3EE) 86%, transparent);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  color: var(--ink, #302B28);
+  font-size: 16px;
+  font-weight: 600;
+}
