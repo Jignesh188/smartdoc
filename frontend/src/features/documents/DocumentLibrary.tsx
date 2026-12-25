@@ -1,9 +1,13 @@
 import { useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { FileText, Trash2 } from "lucide-react";
-import FolderFloat from "@/components/rb/FolderFloat";
 import JellyRadio from "@/components/rb/JellyRadio";
 import type { SourceItem } from "@/types";
 import { formatFileSize, sourceStatus, SourceStatus } from "./SourceStatus";
+
+const FolderFloat = dynamic(() => import("@/components/rb/FolderFloat"), {
+  ssr: false,
+});
 
 interface Props {
   sources: SourceItem[];

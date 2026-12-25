@@ -172,7 +172,7 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted, #66615C);
-  opacity: 0.78;
+  opacity: 1;
 }
 
 .app-sb__session {
@@ -226,7 +226,7 @@
 .app-sb__session:hover .app-sb__session-edit,
 .app-sb__session:focus-within .app-sb__session-edit,
 .app-sb__session.is-selected .app-sb__session-edit {
-  opacity: 0.65;
+  opacity: 0.85;
 }
 .app-sb__session-edit:hover {
   opacity: 1 !important;
@@ -330,7 +330,8 @@
   .app-sb__drawer-root {
     display: block;
   }
-  .app-sb__session-del {
-    opacity: 0.6;
+  .app-sb__session-del,
+  .app-sb__session-edit {
+    opacity: 0.8;
   }
 }

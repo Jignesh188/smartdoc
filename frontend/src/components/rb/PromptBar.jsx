@@ -339,7 +339,7 @@ export default function PromptBar({
     const sync = () => {
       cancelAnimationFrame(frame);
       last = 0;
-      if (visible && program) draw(performance.now());
+      if (visible && document.visibilityState === 'visible' && program) draw(performance.now());
     };
     const init = () => {
       const next = gl.createProgram();
@@ -377,17 +377,20 @@ export default function PromptBar({
       visible = entry.isIntersecting;
       sync();
     });
+    const onVisibility = () => sync();
     observer.observe(canvas);
+    document.addEventListener('visibilitychange', onVisibility);
     canvas.addEventListener('webglcontextlost', lost);
     canvas.addEventListener('webglcontextrestored', init);
     init();
     return () => {
       observer.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
       canvas.removeEventListener('webglcontextlost', lost);
       canvas.removeEventListener('webglcontextrestored', init);
       cancelAnimationFrame(frame);
       gl.useProgram(null);
-      gl.deleteProgram(program);
+      if (program) gl.deleteProgram(program);
     };
   }, [illuminated, reduce, sparkBoost, sparkColor]);
 

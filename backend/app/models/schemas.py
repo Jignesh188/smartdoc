@@ -55,7 +55,7 @@ class RegisterRequest(Credentials):
             raise ValueError("Password must contain at least one uppercase letter.")
         if not any(c.islower() for c in v):
             raise ValueError("Password must contain at least one lowercase letter.")
-        if not any(c.isdigit() for c in v):
+        if not any(c.isdecimal() for c in v):
             raise ValueError("Password must contain at least one number.")
         return v
 

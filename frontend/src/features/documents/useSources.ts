@@ -20,6 +20,7 @@ export function useSources(workspace: WorkspaceItem | null) {
           {signal: AbortSignal.timeout(15000)});
         if (!res.ok) throw new Error();
         const page = await res.json();
+        if (!Array.isArray(page.sources) || !page.sources.length) break;
         list.push(...page.sources);
         if (!page.more) break;
       }

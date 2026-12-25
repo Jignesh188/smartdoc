@@ -64,7 +64,7 @@ export default function RegisterPage() {
         credentials: "include",
         body: JSON.stringify({
           full_name: cleanName,
-          website: new FormData(e.currentTarget as HTMLFormElement).get("website"),
+          website: String(new FormData(e.currentTarget as HTMLFormElement).get("website") ?? ""),
           email: cleanEmail,
           password,
         }),

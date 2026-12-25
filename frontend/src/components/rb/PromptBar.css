@@ -7,7 +7,7 @@
   --pb-press: 0.95;
   --pb-spark: #F43E01;
   --pb-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --pb-muted: color-mix(in srgb, var(--pb-ink) 62%, transparent);
+  --pb-muted: color-mix(in srgb, var(--pb-ink) 75%, transparent);
   --pb-inner: clamp(6px, calc(var(--pb-radius) - 8px), 14px);
   --pb-hover: color-mix(in srgb, var(--pb-ink) 6%, transparent);
 
@@ -238,7 +238,8 @@
 }
 
 .prompt-bar__input::placeholder {
-  color: color-mix(in srgb, var(--pb-ink) 48%, transparent);
+  color: color-mix(in srgb, var(--pb-ink) 72%, transparent);
+  opacity: 1;
 }
 
 @media (pointer: coarse) {
@@ -476,8 +477,8 @@
 }
 
 .prompt-bar__pick[data-max] {
-  color: #C23101 !important;
-  background: #fff1e9 !important;
+  color: var(--accent-text, #C23101) !important;
+  background: var(--soft, #fff1e9) !important;
 }
 
 .prompt-bar__send {
@@ -488,8 +489,8 @@
   height: 36px;
   padding: 0 !important;
   border-radius: var(--pb-inner) !important;
-  background: color-mix(in srgb, var(--pb-ink) 10%, var(--pb-bg)) !important;
-  color: color-mix(in srgb, var(--pb-ink) 45%, var(--pb-bg)) !important;
+  background: color-mix(in srgb, var(--pb-ink) 12%, var(--pb-bg)) !important;
+  color: color-mix(in srgb, var(--pb-ink) 62%, var(--pb-bg)) !important;
   transition:
     background-color 200ms ease,
     color 200ms ease,
@@ -498,7 +499,7 @@
 
 .prompt-bar__send:disabled {
   cursor: default;
-  opacity: 0.65 !important;
+  opacity: 0.72 !important;
 }
 
 .prompt-bar__send[data-armed] {

@@ -83,5 +83,16 @@ export function AuthenticatedImage({
     );
   }
 
-  return <img src={objectUrl} alt={alt} className={className} style={style} />;
+  return (
+    <img
+      src={objectUrl}
+      alt={alt}
+      width={800}
+      height={600}
+      loading="lazy"
+      decoding="async"
+      className={className}
+      style={style}
+    />
+  );
 }

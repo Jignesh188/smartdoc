@@ -1,0 +1,16 @@
+# smartdoc
+
+> SmartDoc is a multimodal PDF RAG application that extracts text, Markdown tables, and figures from uploaded PDFs and answers questions with page-level citations.
+
+## Public Pages
+
+- [Home](/) - Overview of SmartDoc and its multimodal extraction, captioning, indexing, and citation pipeline.
+- [Sign in](/login) - Sign in to an existing SmartDoc workspace.
+- [Create account](/register) - Register a new SmartDoc account and personal workspace.
+
+## Core Capabilities
+
+- Upload PDF documents (up to 4.5 MB each, auto-deleted after 7 days).
+- Multimodal extraction covering paragraphs, Markdown tables, embedded images, and vector figures.
+- Vision captioning for charts and figures so visual content is searchable.
+- Grounded question answering with inline numbered citations and page evidence previews.

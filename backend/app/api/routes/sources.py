@@ -171,14 +171,11 @@ async def get_extracted_images_gallery(
         {
             "workspace_id": workspace_id,
             "user_id": current_user["_id"],
-            "$and": [
-                {"status": "indexed"},
-                storage.unexpired(),
-            ],
+            **storage.unexpired(),
         },
-        {"_id": 1},
+        {"_id": 1, "status": 1},
     ).to_list(length=None)
-    source_filters = [{"source_id": src["_id"]} for src in sources]
+    source_filters = [{"source_id": src["_id"]} for src in sources if storage.is_searchable(src)]
     if not source_filters:
         return []
     cursor = (

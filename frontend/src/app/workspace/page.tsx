@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { BrandMark, studio } from "../Brand";
 import {
   Image as ImageIcon,
@@ -23,12 +24,6 @@ import StatusMark from "@/components/rb/StatusMark";
 import HoldButton from "@/components/rb/HoldButton";
 import { AppSidebar } from "@/components/rb/AppSidebar";
 import { useDeletion } from "@/features/workspace/useDeletion";
-import { WorkspaceSettings } from "@/features/workspace/WorkspaceSettings";
-import { DocumentLibrary } from "@/features/documents/DocumentLibrary";
-import { DocumentPreviewDialog } from "@/features/documents/DocumentPreviewDialog";
-import { EvidencePanel } from "@/features/documents/EvidencePanel";
-import { ImageGallery } from "@/features/documents/ImageGallery";
-import { ImageLightboxDialog } from "@/features/documents/ImageLightboxDialog";
 import { Dialog } from "@/components/Dialog";
 import { ToastStack, type ToastItem } from "@/components/ToastStack";
 import { AuthenticatedImage } from "@/components/AuthenticatedImage";
@@ -41,6 +36,35 @@ import { useSources } from "@/features/documents/useSources";
 import { UploadCard } from "@/features/documents/UploadCard";
 import { useEvidence } from "@/features/documents/useEvidence";
 import type { GalleryImageItem } from "@/types";
+
+const DocumentLibrary = dynamic(
+  () => import("@/features/documents/DocumentLibrary").then((m) => m.DocumentLibrary),
+  { ssr: false },
+);
+const ImageGallery = dynamic(
+  () => import("@/features/documents/ImageGallery").then((m) => m.ImageGallery),
+  { ssr: false },
+);
+const WorkspaceSettings = dynamic(
+  () => import("@/features/workspace/WorkspaceSettings").then((m) => m.WorkspaceSettings),
+  { ssr: false },
+);
+const EvidencePanel = dynamic(
+  () => import("@/features/documents/EvidencePanel").then((m) => m.EvidencePanel),
+  { ssr: false },
+);
+const DocumentPreviewDialog = dynamic(
+  () => import("@/features/documents/DocumentPreviewDialog").then((m) => m.DocumentPreviewDialog),
+  { ssr: false },
+);
+const ImageLightboxDialog = dynamic(
+  () => import("@/features/documents/ImageLightboxDialog").then((m) => m.ImageLightboxDialog),
+  { ssr: false },
+);
+
+const UI_TEXT_SCALE: Record<string, string> = { sm: "14px", md: "15px", lg: "16.5px" };
+const UI_THEMES = new Set(["paper", "soft", "contrast"]);
+const UI_DENSITIES = new Set(["compact", "comfortable", "spacious"]);
 
 export default function WorkspacePage() {
   const [search, setSearch] = useState<string | null>(null);
@@ -64,6 +88,7 @@ export default function WorkspacePage() {
     [],
   );
   const [shortcutLabel, setShortcutLabel] = useState("Ctrl+K");
+  const shellRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)) {
       setShortcutLabel("⌘K");
@@ -111,6 +136,23 @@ export default function WorkspacePage() {
     deleteWorkspace,
     deleteAccount,
   } = useWorkspaceSession(activeRequest);
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    try {
+      const raw = window.localStorage.getItem("smartdoc_ui_prefs");
+      const prefs = raw ? JSON.parse(raw) : {};
+      const theme = UI_THEMES.has(prefs?.theme) ? prefs.theme : "paper";
+      const density = UI_DENSITIES.has(prefs?.density) ? prefs.density : "comfortable";
+      const textScale = UI_TEXT_SCALE[prefs?.textSize] ?? UI_TEXT_SCALE.md;
+      shell.dataset.theme = theme;
+      shell.dataset.density = density;
+      shell.style.setProperty("--studio-font-size", textScale);
+      shell.style.fontSize = textScale;
+    } catch {
+      // Ignore storage or JSON errors and keep default theme.
+    }
+  }, [authChecking]);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [renameError, setRenameError] = useState("");
   const [renameSaving, setRenameSaving] = useState(false);
@@ -387,10 +429,10 @@ export default function WorkspacePage() {
         onAttach={() => {
           upload();
         }}
-        background="#FAFAF8"
-        color="#302B28"
-        menuBackground="#FAFAF8"
-        sparkColor="#F43E01"
+        background="var(--surface, #FAFAF8)"
+        color="var(--ink, #302B28)"
+        menuBackground="var(--surface, #FAFAF8)"
+        sparkColor="var(--accent, #F43E01)"
         width={760}
         radius={20}
         maxRows={6}
@@ -413,6 +455,7 @@ export default function WorkspacePage() {
   );
   return (
     <div
+      ref={shellRef}
       className={studio + " shell" + (dragging ? " is-dragging" : "")}
       onDragEnter={(e) => {
         if (e.dataTransfer?.types?.includes("Files")) {

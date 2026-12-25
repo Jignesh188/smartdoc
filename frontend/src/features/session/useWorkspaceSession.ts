@@ -110,11 +110,10 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
         if (ws.status === 401 || ws.status === 403) return;
         if (!ws.ok) throw new Error();
         const list: WorkspaceItem[] = await ws.json();
-        if (!list.length) throw new Error();
         if (!signal.aborted) {
           setUser(profile);
           setWorkspaces(list);
-          setWorkspace(list[0]);
+          setWorkspace(list[0] ?? null);
           setAuthChecking(false);
           refreshIfDue();
           document.addEventListener("visibilitychange", refreshIfDue);

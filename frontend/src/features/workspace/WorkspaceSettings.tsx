@@ -83,11 +83,21 @@ const DENSITY_PAD: Record<DensityChoice, string> = {
 
 const PREFS_KEY = "smartdoc_ui_prefs";
 
+const VALID_THEMES = new Set<ThemeChoice>(["paper", "soft", "contrast"]);
+const VALID_DENSITIES = new Set<DensityChoice>(["compact", "comfortable", "spacious"]);
+const VALID_TEXT_SIZES = new Set<TextSizeChoice>(["sm", "md", "lg"]);
+
 function readUiPrefs(): Partial<{ theme: ThemeChoice; density: DensityChoice; textSize: TextSizeChoice }> {
   if (typeof window === "undefined") return {};
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
-    return raw ? JSON.parse(raw) : {};
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return {
+      theme: VALID_THEMES.has(parsed?.theme) ? parsed.theme : undefined,
+      density: VALID_DENSITIES.has(parsed?.density) ? parsed.density : undefined,
+      textSize: VALID_TEXT_SIZES.has(parsed?.textSize) ? parsed.textSize : undefined,
+    };
   } catch {
     return {};
   }

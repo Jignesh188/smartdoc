@@ -165,7 +165,10 @@ export function useChat(workspace: WorkspaceItem | null,
             top_k: topK,
           }),
         });
-        if (res.status === 401 || res.status === 403) return;
+        if (res.status === 401 || res.status === 403) {
+          setTurns((prev) => prev.filter((t) => t.id !== loadingTurn.id));
+          return;
+        }
         const data = await streamAnswer(res, (text) => {
           if (controller.signal.aborted) return;
           setTurns((prev) => prev.map((turn) =>

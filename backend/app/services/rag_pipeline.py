@@ -416,7 +416,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         referenced = {chunk.source_id for chunk in retrieved_chunks}
         active = await db.sources.distinct("_id", {
             "_id": {"$in": list(referenced)}, "workspace_id": req.workspace_id,
-            "user_id": user_id, "status": {"$in": ["indexed", "processing"]}, **unexpired(),
+            "user_id": user_id, "status": "indexed", **unexpired(),
         })
         missing = referenced.difference(active)
         if missing:
@@ -431,7 +431,17 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
                     shift = sum(1 for idx in expired_indices if idx < num)
                     return f"[{num - shift}]" if shift else match.group(0)
 
-                answer_text = re.sub(r"\[(\d+)\]", _remap_cite, answer_text)
+                code_split = re.compile(
+                    r"(^ *```[^\n]*\n[\s\S]*?(?:^ *```[ \t]*$|(?![\s\S]))"
+                    r"|^ *~~~[^\n]*\n[\s\S]*?(?:^ *~~~[ \t]*$|(?![\s\S]))"
+                    r"|`+[^`\n]+`+)",
+                    re.MULTILINE,
+                )
+                parts = code_split.split(answer_text)
+                answer_text = "".join(
+                    part if i % 2 else re.sub(r"\[(\d+)\](?!\()", _remap_cite, part)
+                    for i, part in enumerate(parts)
+                )
             retrieved_chunks = [chunk for chunk in retrieved_chunks if chunk.source_id not in missing]
             citations = [citation for citation in citations if citation.source_id not in missing]
             for new_idx, citation in enumerate(citations, start=1):

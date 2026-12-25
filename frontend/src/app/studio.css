@@ -186,7 +186,8 @@
   }
   & input::placeholder,
   & textarea::placeholder {
-    color: #85847f;
+    color: var(--muted, #66615c);
+    opacity: 1;
   }
   & select {
     width: auto;
@@ -378,7 +379,7 @@
 .history button:last-child {
   width: auto;
   color: var(--muted);
-  opacity: 0.5;
+  opacity: 0.78;
 }
 .history .row:hover button {
   opacity: 1;
@@ -1229,10 +1230,39 @@ dialog .controls,
   --sub: #171514;
   --surface: #282523;
   --ink: #F3F3EE;
-  --muted: #B8B3AC;
+  --muted: #C2BDB6;
   --line: #3E3A36;
   --line-soft: #322E2B;
   --soft: #3A231B;
+  --accent-text: #FF8A65;
+  --action: #FF8A65;
+  --ready: #5FD197;
+  --ready-soft: #1B3327;
+  --danger: #FF8F88;
+  --danger-soft: #3D1E1C;
+  --warn: #F2C066;
+  --warn-soft: #3A2D14;
+}
+.studio.shell[data-theme="contrast"] .card,
+.studio.shell[data-theme="contrast"] .composer,
+.studio.shell[data-theme="contrast"] dialog,
+.studio.shell[data-theme="contrast"] input:not([hidden]),
+.studio.shell[data-theme="contrast"] select,
+.studio.shell[data-theme="contrast"] .evidence,
+.studio.shell[data-theme="contrast"] button.answerFigure {
+  background: var(--surface);
+  color: var(--ink);
+}
+.studio.shell[data-theme="contrast"] button.primary {
+  background: var(--accent);
+  color: #FAFAF8;
+}
+.studio.shell[data-theme="contrast"] button.primary:hover {
+  background: var(--accent-deep);
+}
+.studio.shell[data-theme="contrast"] .bubble {
+  background: var(--surface);
+  color: var(--ink);
 }
 
 /* Studio density overrides */
