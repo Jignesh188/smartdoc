@@ -3,7 +3,11 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { getApiUrl } from "@/lib/auth";
+import { BrandMark } from "./Brand";
 import { PolicyLinks } from "./PolicyLinks";
+import { BlurHighlight } from "@/components/rb/BlurHighlight";
+import { AsciiRipple } from "@/components/rb/AsciiRipple";
+import SwarmCursor from "@/components/rb/SwarmCursor";
 
 export default function LandingPage() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -30,15 +34,12 @@ export default function LandingPage() {
     <div className="min-h-screen flex flex-col overflow-x-hidden" style={{ background: "var(--paper)", color: "var(--ink)" }}>
       {/* Header — SmartDoc Style */}
       <header className="flex items-center justify-between gap-4 px-[clamp(16px,4vw,32px)] py-5 border-b" style={{ borderColor: "var(--line)" }}>
-        <Link href="/" className="inline-flex items-center gap-2.5 no-underline" style={{ color: "var(--ink)" }}>
-          <span
-            className="inline-block w-5 h-6"
-            style={{
-              background: "var(--accent)",
-              clipPath: "polygon(0 0, 62% 0, 100% 32%, 100% 100%, 0 100%)",
-            }}
-            aria-hidden="true"
-          />
+        <Link
+          href="/"
+          className="inline-flex items-center gap-2.5 no-underline border-0 outline-none focus:outline-none focus-visible:outline-none"
+          style={{ color: "var(--ink)", textDecoration: "none" }}
+        >
+          <BrandMark size={24} />
           <span className="font-semibold text-2xl tracking-[-0.045em]">smartdoc</span>
         </Link>
 
@@ -72,6 +73,19 @@ export default function LandingPage() {
 
       {/* Hero Section */}
       <main className="flex-1">
+        <SwarmCursor
+          count={520}
+          size={2.2}
+          spread={88}
+          swirl={0.55}
+          speed={0.9}
+          tail={0.45}
+          lightMode
+          color="#302B28"
+          accentColor="#F43E01"
+          clickEffect="burst"
+          idle="roam"
+        >
         <section
           className="flex flex-col md:flex-row items-end justify-between gap-8 px-[clamp(16px,4vw,32px)] pt-[clamp(48px,9vw,120px)] pb-[clamp(32px,5vw,56px)]"
         >
@@ -93,17 +107,22 @@ export default function LandingPage() {
           </h1>
 
           <div className="flex flex-col gap-6 max-w-[46ch]">
-            <p
-              className="font-normal leading-[1.45] tracking-[-0.02em]"
-              style={{
-                fontSize: "15px",
-                color: "var(--ink-80)",
-                fontFamily: "ui-monospace, Menlo, Consolas, monospace",
-              }}
-            >
-              SmartDoc reads a PDF the way a person does: paragraphs, tables and figures. Every
-              answer arrives with the exact chunks it used, scored and cited by page.
-            </p>
+            <BlurHighlight delay={0.08}>
+              <p
+                className="font-normal leading-[1.55] tracking-[-0.02em]"
+                style={{
+                  fontSize: "15px",
+                  color: "var(--ink-80)",
+                  fontFamily: "var(--mono)",
+                }}
+              >
+                SmartDoc reads a PDF the way a person does:{" "}
+                <BlurHighlight inline>paragraphs, tables and figures</BlurHighlight>.
+                Every answer arrives with the{" "}
+                <BlurHighlight inline>exact chunks</BlurHighlight> it used, scored
+                and cited by page.
+              </p>
+            </BlurHighlight>
 
             <div className="flex flex-wrap gap-3">
               <Link
@@ -162,6 +181,7 @@ export default function LandingPage() {
             </div>
           </div>
         </section>
+        </SwarmCursor>
 
         {/* Pipeline Steps */}
         <ol
@@ -238,15 +258,12 @@ export default function LandingPage() {
         style={{ borderColor: "var(--line)" }}
       >
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <Link href="/" className="inline-flex items-center gap-2.5 no-underline" style={{ color: "var(--ink)" }}>
-            <span
-              className="inline-block w-5 h-6"
-              style={{
-                background: "var(--accent)",
-                clipPath: "polygon(0 0, 62% 0, 100% 32%, 100% 100%, 0 100%)",
-              }}
-              aria-hidden="true"
-            />
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2.5 no-underline border-0 outline-none focus:outline-none focus-visible:outline-none"
+            style={{ color: "var(--ink)", textDecoration: "none" }}
+          >
+            <BrandMark size={20} />
             <span className="font-semibold text-2xl tracking-[-0.045em]">smartdoc</span>
           </Link>
 
@@ -283,13 +300,13 @@ export default function LandingPage() {
           aria-label="Text, tables, figures. One answer."
         >
           <span className="flex justify-between" aria-hidden="true">
-            <i style={{ fontStyle: "normal" }}>Text,</i>
-            <i style={{ fontStyle: "normal" }}>Tables,</i>
-            <i style={{ fontStyle: "normal" }}>Figures</i>
+            <AsciiRipple text="Text," />
+            <AsciiRipple text="Tables," />
+            <AsciiRipple text="Figures" />
           </span>
           <span className="flex justify-between" aria-hidden="true">
-            <i style={{ fontStyle: "normal" }}>One</i>
-            <i style={{ fontStyle: "normal" }}>Answer</i>
+            <AsciiRipple text="One" />
+            <AsciiRipple text="Answer" />
           </span>
         </div>
 

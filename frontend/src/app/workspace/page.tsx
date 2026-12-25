@@ -1,13 +1,12 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Brand, studio } from "../Brand";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BrandMark, studio } from "../Brand";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Image as ImageIcon,
   MessageSquare,
-  ArrowUp,
   BookOpen,
   Check,
   ChevronLeft,
@@ -17,16 +16,26 @@ import {
   FolderOpen,
   Layers,
   Menu,
-  Paperclip,
-  Search,
-  Settings,
-  SquarePen,
   Trash2,
   Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import {
+  Attachment01Icon,
+  File02Icon,
+  Tick02Icon,
+  AlertCircleIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import PromptBar from "@/components/rb/PromptBar";
+import ThoughtLine from "@/components/rb/ThoughtLine";
+import SwipeToast from "@/components/rb/SwipeToast";
+import StatusMark from "@/components/rb/StatusMark";
+import JellyRadio from "@/components/rb/JellyRadio";
+import HoldButton from "@/components/rb/HoldButton";
+import { AppSidebar } from "@/components/rb/AppSidebar";
 import { useDeletion } from "@/features/workspace/useDeletion";
 import { WorkspaceSettings } from "@/features/workspace/WorkspaceSettings";
 import { DocumentLibrary } from "@/features/documents/DocumentLibrary";
@@ -51,6 +60,25 @@ export default function WorkspacePage() {
   const [tab, setTab] = useState("All"),
     [zoom, setZoom] = useState(1);
   const [copied, setCopied] = useState("");
+  const [toasts, setToasts] = useState<
+    Array<{
+      id: number;
+      title: string;
+      description?: string;
+      tone?: "accent" | "success" | "error";
+    }>
+  >([]);
+  const pushToast = useCallback(
+    (
+      title: string,
+      description?: string,
+      tone: "accent" | "success" | "error" = "accent",
+    ) => {
+      const id = Date.now() + Math.floor(Math.random() * 1000);
+      setToasts((prev) => [...prev.slice(-3), { id, title, description, tone }]);
+    },
+    [],
+  );
   const [shortcutLabel, setShortcutLabel] = useState("Ctrl+K");
   useEffect(() => {
     if (typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)) {
@@ -93,8 +121,8 @@ export default function WorkspacePage() {
     setIsSidebarOpen(false);
   }, []);
   const {
-    sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, question, setQuestion,
-    topK, setTopK, asking, historyFailed, loadingMessages, thinkingLabel, removeSession,
+    sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, stopAsking, question, setQuestion,
+    topK, setTopK, asking, historyFailed, loadingMessages, thinkingLabel, thinkingSteps, removeSession,
     removeEvidence, getRevision,
   } = useChat(workspace, activeRequest, showChat);
   const { sources, refreshFailed, fetchSources, updateSource, removeSource } = useSources(workspace);
@@ -129,6 +157,74 @@ export default function WorkspacePage() {
     chatEndRef.current?.scrollIntoView({ behavior: instant ? "instant" : "smooth", block: "end" });
   }, [turns]);
 
+  const promptSources = useMemo(
+    () => [
+      {
+        key: "upload-pdf",
+        name: "Upload PDF",
+        description: "Attach from this device (up to 4.5 MB)",
+        icon: Attachment01Icon,
+        attach: true,
+      },
+      ...sources.slice(0, 8).map((s) => ({
+        key: s.id,
+        name: s.title,
+        description: `${s.page_count || 0} pages · ${s.status}`,
+        icon: File02Icon,
+      })),
+    ],
+    [sources],
+  );
+  const promptCommands = useMemo(
+    () => [
+      {
+        key: "summarize",
+        name: "/summarize",
+        description: "Summarize the key points",
+        prompt: "Summarize the key points of my documents",
+      },
+      {
+        key: "findings",
+        name: "/findings",
+        description: "Extract key findings with citations",
+        prompt: "Extract the key findings with page citations",
+      },
+      {
+        key: "tables",
+        name: "/tables",
+        description: "Explain tables and numbers",
+        prompt: "Explain the most important tables and numbers",
+      },
+      {
+        key: "figures",
+        name: "/figures",
+        description: "Describe charts and figures",
+        prompt: "Describe the key charts and figures in my documents",
+      },
+      {
+        key: "compare",
+        name: "/compare",
+        description: "Compare sections or documents",
+        prompt: "Compare the main ideas across the uploaded sections",
+      },
+    ],
+    [],
+  );
+  const effortLabel = topK <= 3 ? "Quick" : topK >= 8 ? "Deep" : "Balanced";
+
+  useEffect(() => {
+    if (uploadError) {
+      pushToast("Upload notice", uploadError, "error");
+      setUploadError(null);
+    }
+  }, [uploadError, pushToast, setUploadError]);
+
+  useEffect(() => {
+    if (refreshFailed) {
+      pushToast("Document sync", "Could not refresh documents.", "error");
+    }
+  }, [refreshFailed, pushToast]);
+
   const { pendingDelete, setPendingDelete, deleteError, deletingId, dismissDelete, confirmDelete } =
     useDeletion(getRevision, removeSession, (id) => {
       forgetUpload(id);
@@ -143,12 +239,16 @@ export default function WorkspacePage() {
     return (
       <main className={studio + " waiting"}>
         {authError ? (
-          <div className="card">
-            Unable to load your workspace.{" "}
-            <button onClick={() => location.reload()}>Retry</button>
+          <div className="card waitingCard">
+            <StatusMark status="failed" size={24} errorColor="#B3261E" strike={false} />
+            <span>Unable to load your workspace.</span>
+            <button className="primary" onClick={() => location.reload()}>Retry</button>
           </div>
         ) : (
-          "Loading workspace…"
+          <div className="waitingCard">
+            <BrandMark size={34} />
+            <StatusMark status="running" size={20} color="#F43E01" label="Loading workspace…" strike={false} />
+          </div>
         )}
       </main>
     );
@@ -186,6 +286,7 @@ export default function WorkspacePage() {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(key);
+      pushToast("Copied to clipboard", "Ready to paste", "success");
       setTimeout(() => setCopied(""), 1800);
     } catch {
       setUploadError("Clipboard unavailable. Select the text to copy it.");
@@ -260,44 +361,48 @@ export default function WorkspacePage() {
   );
   const composer = (
     <div className="composerArea">
-      <form onSubmit={handleAsk} className="composer">
-        <textarea
-          ref={textareaRef}
-          rows={2}
-          maxLength={4000}
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              !e.shiftKey &&
-              !e.nativeEvent.isComposing
-            ) {
-              e.preventDefault();
-              void handleAsk();
-            }
-          }}
-          aria-label="Ask a question"
-          placeholder="Ask anything about your documents…"
-        />
-        <div className="row">
-          <button type="button" disabled={uploadBusy} onClick={upload}>
-            <Paperclip />
-            Attach PDF
-          </button>
-          <button type="button" onClick={() => navigate("documents")}>
-            <Layers />
-            {sources.length} {sources.length === 1 ? "source" : "sources"}
-          </button>
+      <PromptBar
+        inputRef={textareaRef}
+        value={question}
+        onValueChange={setQuestion}
+        placeholder="Ask anything about your documents… (@ sources, / commands)"
+        sources={promptSources}
+        commands={promptCommands}
+        efforts={["Quick", "Balanced", "Deep"]}
+        effort={effortLabel}
+        onEffortChange={(next) =>
+          setTopK(next === "Quick" ? 3 : next === "Deep" ? 8 : 6)
+        }
+        busy={asking}
+        disabled={loadingMessages || historyFailed}
+        onSend={(text) => {
+          void handleAsk(undefined, text);
+        }}
+        onStop={stopAsking}
+        onAttach={() => {
+          upload();
+        }}
+        background="#FAFAF8"
+        color="#302B28"
+        menuBackground="#FAFAF8"
+        sparkColor="#F43E01"
+        width={760}
+        radius={20}
+        maxRows={6}
+        extraLeft={
           <button
-            className="primary send"
-            disabled={!question.trim() || asking || loadingMessages || historyFailed}
-            aria-label="Send question"
+            type="button"
+            className="prompt-bar__pick"
+            onClick={() => navigate("documents")}
+            title="View workspace sources"
           >
-            <ArrowUp />
+            <Layers size={15} />
+            <span>
+              {sources.length} {sources.length === 1 ? "source" : "sources"}
+            </span>
           </button>
-        </div>
-      </form>
+        }
+      />
       {usage}
     </div>
   );
@@ -321,59 +426,26 @@ export default function WorkspacePage() {
           e.target.value = "";
         }}
       />
-      {isSidebarOpen && (
-        <button
-          className="shade"
-          aria-label="Close navigation"
-          onClick={() => setIsSidebarOpen(false)}
-        />
-      )}
-      <aside className={"rail " + (isSidebarOpen ? "open" : "")}>
-        <Brand />
-        <button className="outlined" onClick={handleNewChat}>
-          <SquarePen />
-          New chat
-        </button>
-        <button onClick={() => setSearch("")}>
-          <Search />
-          Search conversations <kbd>{shortcutLabel}</kbd>
-        </button>
-        <nav>{nav}</nav>
-        <div className="history">
-          {sessionListFailed && (
-            <button onClick={fetchSessions}>Retry loading chats</button>
-          )}
-          {groupSessionsByDate(chatSessions).map((g) => (
-            <section key={g.label}>
-              <small>{g.label}</small>
-              {g.items.map((s) => (
-                <div
-                  key={s.id}
-                  className={"row " + (sessionId === s.id ? "selected" : "")}
-                >
-                  <button onClick={() => loadSession(s)}>
-                    <span>{s.title}</span>
-                  </button>
-                  <button
-                    aria-label="Delete conversation"
-                    onClick={() => setPendingDelete({ id: s.id, title: s.title, kind: "conversation" })}
-                  >
-                    <Trash2 />
-                  </button>
-                </div>
-              ))}
-            </section>
-          ))}
-        </div>
-        <button className="profile" onClick={() => navigate("settings")}>
-          <i>{initials}</i>
-          <span>
-            {user?.full_name}
-            <small>{workspace?.name}</small>
-          </span>
-          <Settings />
-        </button>
-      </aside>
+      <AppSidebar
+        open={isSidebarOpen}
+        onClose={() => setIsSidebarOpen(false)}
+        activeView={activeView}
+        onNavigate={navigate}
+        onNewChat={handleNewChat}
+        onOpenSearch={() => setSearch("")}
+        shortcutLabel={shortcutLabel}
+        groups={groupSessionsByDate(chatSessions)}
+        sessionId={sessionId}
+        sessionListFailed={sessionListFailed}
+        onRetrySessions={fetchSessions}
+        onLoadSession={loadSession}
+        onDeleteSession={(s) =>
+          setPendingDelete({ id: s.id, title: s.title, kind: "conversation" })
+        }
+        initials={initials || "U"}
+        userName={user?.full_name}
+        workspaceName={workspace?.name}
+      />
       <main className="stage">
         <header className="row top">
           <button
@@ -402,19 +474,6 @@ export default function WorkspacePage() {
             uploadButton
           )}
         </header>
-        {(uploadError || refreshFailed) && (
-          <div className="alert row" role="alert">
-            {uploadError || "Could not refresh documents."}
-            <button
-              onClick={() => {
-                setUploadError(null);
-                if (!uploadError) void fetchSources();
-              }}
-            >
-              {uploadError ? "Dismiss" : "Retry"}
-            </button>
-          </div>
-        )}
         {activeView === "chat" && (
           <>
             <section className={"thread " + (!turns.length ? "empty" : "")}
@@ -423,12 +482,16 @@ export default function WorkspacePage() {
               }}>
               <div className="column">
                 {loadingMessages ? (
-                  <p>Loading conversation…</p>
+                  <div className="evidenceEmpty">
+                    <StatusMark status="running" size={18} color="#F43E01" label="Loading conversation…" strike={false} />
+                  </div>
                 ) : historyFailed ? (
                   <p role="alert">Could not load this conversation. Select it again to retry.</p>
                 ) : !turns.length ? (
                   <div className="welcome">
-                    <Layers className="mark" />
+                    <div className="flex justify-center mb-4">
+                      <BrandMark size={38} />
+                    </div>
                     <h1>What would you like to explore?</h1>
                     <p>
                       Upload a document or ask a question about your knowledge
@@ -460,14 +523,25 @@ export default function WorkspacePage() {
                       </div>
                     ) : (
                       <article key={t.renderKey ?? t.id}>
-                        <strong className="inline">
-                          <Layers className="mark" />
-                          SmartDoc
-                        </strong>
                         {t.isLoading ? (
-                          <p role="status">{thinkingLabel}</p>
+                          <ThoughtLine
+                            working
+                            label={thinkingLabel}
+                            steps={thinkingSteps}
+                            glyph="sparkle"
+                            color="#302B28"
+                            glyphColor="#F43E01"
+                            fontSize={14}
+                            shimmer={false}
+                            collapsible
+                            showTimer
+                          />
                         ) : (
                           <>
+                            <div className="turnBrand">
+                              <BrandMark size={19} />
+                              <span>SmartDoc</span>
+                            </div>
                             <AiText text={t.content} streaming={t.streaming} citations={chunks}
                               onCite={openEvidenceViewer} />
                             {!t.streaming && <>
@@ -507,26 +581,7 @@ export default function WorkspacePage() {
                 )}
                 {transfers}
                 <div ref={chatEndRef} />
-                {!turns.length && (
-                  <>
-                    {composer}
-                    <div className="chips prompts">
-                      {[
-                        "Summarize this document",
-                        "Extract key findings",
-                        "Explain a table",
-                      ].map((x) => (
-                        <button
-                          className="outlined"
-                          key={x}
-                          onClick={() => ask(x)}
-                        >
-                          {x}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
+                {!turns.length && composer}
               </div>
             </section>
             {turns.length > 0 && composer}
@@ -547,7 +602,8 @@ export default function WorkspacePage() {
         )}
         {activeView === "settings" && (
           <WorkspaceSettings user={user} workspace={workspace} topK={topK}
-            setTopK={setTopK} handleLogout={handleLogout} usage={usage} />
+            setTopK={setTopK} handleLogout={handleLogout} usage={usage}
+            onNotify={(title, description) => pushToast(title, description, "success")} />
         )}
         <nav className="mobile tabs">{nav}</nav>
       </main>
@@ -566,16 +622,21 @@ export default function WorkspacePage() {
             Citation [{evidenceViewer?.citationIndex}] · Page {ev.page_number} ·{" "}
             {ev.score > 0 ? `${(ev.score * 100).toFixed(1)}% similarity` : "Keyword match"}
           </small>
-          <div className="chips filters">
-            {["All", "Text", "Tables", "Images", "Preview"].map((x) => (
-              <button
-                key={x}
-                className={tab === x ? "chosen" : ""}
-                onClick={() => setTab(x)}
-              >
-                {x}
-              </button>
-            ))}
+          <div className="filters">
+            <JellyRadio
+              ariaLabel="Filter evidence"
+              items={["All", "Text", "Tables", "Images", "Preview"]}
+              value={tab}
+              onChange={(val) => setTab(val)}
+              size="sm"
+              chipColor="#ECECE5"
+              activeColor="#302B28"
+              textColor="#302B28"
+              activeTextColor="#FAFAF8"
+              swell={0.1}
+              barge={2}
+              gap={6}
+            />
           </div>
           {tab === "Preview" ? (
             <>
@@ -607,7 +668,9 @@ export default function WorkspacePage() {
                 ))}
               <h3>Page context</h3>
               {loadingPageEvidence ? (
-                <p>Loading page…</p>
+                <div className="evidenceEmpty">
+                  <StatusMark status="running" size={16} color="#F43E01" label="Loading page evidence…" strike={false} />
+                </div>
               ) : (
                 pageEvidence
                   .filter(
@@ -770,9 +833,23 @@ export default function WorkspacePage() {
           {deleteError && <p className="deleteError" role="alert">{deleteError}</p>}
           <div className="deleteActions">
             <button autoFocus className="outlined" disabled={!!deletingId} onClick={dismissDelete}>Cancel</button>
-            <button className="deleteAction" disabled={!!deletingId} onClick={confirmDelete}>
-              {deletingId ? "Deleting…" : `Delete ${pendingDelete.kind}`}
-            </button>
+            <HoldButton
+              size="sm"
+              radius={10}
+              backgroundColor="#ECECE5"
+              fillColor="#B3261E"
+              textColor="#302B28"
+              fillTextColor="#FAFAF8"
+              holdTime={1200}
+              doneLabel="Deleting…"
+              resetAfter={0}
+              disabled={!!deletingId}
+              onHold={() => {
+                void confirmDelete();
+              }}
+            >
+              {deletingId ? "Deleting…" : `Hold to delete ${pendingDelete.kind}`}
+            </HoldButton>
           </div>
         </Dialog>
       )}
@@ -820,6 +897,40 @@ export default function WorkspacePage() {
             Ask about image
           </button>
         </Dialog>
+      )}
+      {toasts.length > 0 && (
+        <div className="toastStack" aria-live="polite">
+          {toasts.map((t) => (
+            <SwipeToast
+              key={t.id}
+              inline
+              title={t.title}
+              description={t.description}
+              duration={t.tone === "error" ? 5000 : 2800}
+              background="#302B28"
+              color="#FAFAF8"
+              fuseColor={
+                t.tone === "success"
+                  ? "#22c55e"
+                  : t.tone === "error"
+                    ? "#B3261E"
+                    : "#F43E01"
+              }
+              icon={
+                t.tone === "success" ? (
+                  <HugeiconsIcon icon={Tick02Icon} size={18} strokeWidth={2.2} />
+                ) : t.tone === "error" ? (
+                  <HugeiconsIcon icon={AlertCircleIcon} size={18} strokeWidth={2} />
+                ) : undefined
+              }
+              closeButton
+              pauseOnHover
+              onClose={() =>
+                setToasts((prev) => prev.filter((item) => item.id !== t.id))
+              }
+            />
+          ))}
+        </div>
       )}
     </div>
   );

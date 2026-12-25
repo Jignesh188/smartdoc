@@ -1,6 +1,7 @@
 import { AiText } from "@/features/chat/AiText";
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
+import StatusMark from "@/components/rb/StatusMark";
 import { AuthenticatedImage } from "@/components/AuthenticatedImage";
 import type { GalleryDocumentGroup, GalleryImageItem } from "@/types";
 
@@ -37,7 +38,9 @@ export function ImageGallery({ galleryGroups, loadingGallery, fetchGallery, ask,
         </button>
       </div>
       {loadingGallery ? (
-        <p>Loading figures…</p>
+        <div className="evidenceEmpty">
+          <StatusMark status="running" size={18} color="#F43E01" label="Loading figures…" strike={false} />
+        </div>
       ) : !galleryGroups.length ? (
         <p className="card">No extracted images yet.</p>
       ) : (

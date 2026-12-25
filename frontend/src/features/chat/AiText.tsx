@@ -1,6 +1,7 @@
 import { memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { BlurHighlight } from "@/components/rb/BlurHighlight";
 import type { RetrievedChunk } from "@/types";
 import { normalizeAiMarkdown } from "./format";
 
@@ -8,6 +9,7 @@ const plugins = [remarkGfm];
 const captionComponents: Components = {
   img: () => null,
   a: ({ children }) => <>{children}</>,
+  strong: ({ children }) => <BlurHighlight inline>{children}</BlurHighlight>,
 };
 
 interface Props {

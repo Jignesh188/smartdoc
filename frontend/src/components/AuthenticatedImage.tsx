@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import StatusMark from "@/components/rb/StatusMark";
 import { authFetch, getApiUrl } from "@/lib/auth";
 
 export function AuthenticatedImage({
@@ -53,13 +54,14 @@ export function AuthenticatedImage({
   if (failed) {
     return (
       <div
-        className="rounded-lg border px-3 py-4 text-xs text-center"
+        className="rounded-lg border px-3 py-4 text-xs text-center flex items-center justify-center gap-2"
         style={{
           borderColor: "var(--line)",
-          color: "var(--ink-80)",
+          color: "var(--muted)",
           background: "var(--paper)",
         }}
       >
+        <StatusMark status="failed" size={15} errorColor="#B3261E" strike={false} />
         Image preview unavailable
       </div>
     );
@@ -68,14 +70,15 @@ export function AuthenticatedImage({
   if (!objectUrl) {
     return (
       <div
-        className="rounded-lg border animate-pulse flex items-center justify-center text-xs h-28"
+        className="rounded-lg border animate-pulse flex items-center justify-center gap-2 text-xs h-28"
         style={{
           borderColor: "var(--line)",
-          color: "var(--ink-80)",
+          color: "var(--muted)",
           background: "var(--paper)",
         }}
       >
-        Loading image...
+        <StatusMark status="running" size={15} color="#F43E01" strike={false} />
+        Loading preview…
       </div>
     );
   }

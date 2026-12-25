@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { FileText, Trash2 } from "lucide-react";
+import FolderFloat from "@/components/rb/FolderFloat";
+import JellyRadio from "@/components/rb/JellyRadio";
 import type { SourceItem } from "@/types";
 import { formatFileSize, sourceStatus, SourceStatus } from "./SourceStatus";
 
@@ -13,7 +15,15 @@ interface Props {
   onDelete: (source: SourceItem) => void;
 }
 
-export function DocumentLibrary({ sources, usage, uploadButton, ask, inspect, deletingId, onDelete }: Props) {
+export function DocumentLibrary({
+  sources,
+  usage,
+  uploadButton,
+  ask,
+  inspect,
+  deletingId,
+  onDelete,
+}: Props) {
   const [filter, setFilter] = useState("All"),
     [sort, setSort] = useState("Upload date");
   const docs = sources
@@ -25,29 +35,65 @@ export function DocumentLibrary({ sources, usage, uploadButton, ask, inspect, de
           ? b.file_size_bytes - a.file_size_bytes
           : 0,
     );
+
+  const folderItems = sources.slice(0, 5).map((s) => ({
+    label: s.title.length > 22 ? s.title.slice(0, 20) + "…" : s.title,
+    value: s.id,
+  }));
+
   return (
     <section className="library">
-      <h1>My Documents</h1>
-      <p>Manage the documents available to your AI workspace.</p>
-      <div className="card drop">
-        <div>
-          <b>Drop a PDF here or paste from your clipboard</b>
-          {usage}
+      <div className="libraryHero">
+        <div className="libraryHero__copy">
+          <h1>My Documents</h1>
+          <p>Manage the documents available to your AI workspace.</p>
+          <div className="card drop">
+            <div>
+              <b>Drop a PDF here or paste from your clipboard</b>
+              {usage}
+            </div>
+            {uploadButton}
+          </div>
         </div>
-        {uploadButton}
+        {sources.length > 0 && (
+          <div className="libraryHero__folder" aria-label="Quick document folder">
+            <FolderFloat
+              items={folderItems}
+              label="Workspace PDFs"
+              sublabel={`${sources.length} ${sources.length === 1 ? "document" : "documents"}`}
+              trigger="hover"
+              closeOnSelect
+              physics
+              drift={0.45}
+              folderColor="#C23101"
+              frontColor="#F43E01"
+              paperColor="#FAFAF8"
+              itemColor="#FAFAF8"
+              itemTextColor="#302B28"
+              labelColor="#FAFAF8"
+              width={182}
+              height={126}
+              spread={160}
+              lift={22}
+              onSelect={(value) => inspect(value)}
+            />
+          </div>
+        )}
       </div>
       <div className="row filters">
-        <div className="chips">
-          {["All", "Ready", "Processing", "Failed"].map((x) => (
-            <button
-              key={x}
-              className={filter === x ? "chosen" : ""}
-              onClick={() => setFilter(x)}
-            >
-              {x}
-            </button>
-          ))}
-        </div>
+        <JellyRadio
+          ariaLabel="Filter documents by status"
+          items={["All", "Ready", "Processing", "Failed"]}
+          value={filter}
+          onChange={(val) => setFilter(val)}
+          size="sm"
+          chipColor="#ECECE5"
+          activeColor="#302B28"
+          textColor="#302B28"
+          activeTextColor="#FAFAF8"
+          swell={0.12}
+          barge={3}
+        />
         <select
           aria-label="Sort documents"
           value={sort}
@@ -81,7 +127,12 @@ export function DocumentLibrary({ sources, usage, uploadButton, ask, inspect, de
             <span>{new Date(s.created_at).toLocaleDateString()}</span>
             <SourceStatus source={s} />
             <div className="inline">
-              <button disabled={s.status !== "indexed"} onClick={() => ask("In " + s.title + ", ")}>Ask</button>
+              <button
+                disabled={s.status !== "indexed"}
+                onClick={() => ask("In " + s.title + ", ")}
+              >
+                Ask
+              </button>
               <button onClick={() => inspect(s.id)}>Details</button>
               <button
                 aria-label={"Delete " + s.title}

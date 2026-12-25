@@ -112,9 +112,9 @@ export function useChat(workspace: WorkspaceItem | null,
   }, [asking]);
 
   const handleAsk = useCallback(
-    async (e?: React.FormEvent) => {
+    async (e?: React.FormEvent, overrideText?: string) => {
       e?.preventDefault();
-      const trimmed = question.trim();
+      const trimmed = (overrideText ?? question).trim();
       if (!trimmed || asking || loadingMessages || historyFailed || !workspace) return;
 
       setAsking(true);
@@ -208,10 +208,30 @@ export function useChat(workspace: WorkspaceItem | null,
     })));
   }
 
+  const stopAsking = useCallback(() => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setAsking(false);
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.isLoading || t.streaming
+          ? {
+              ...t,
+              isLoading: false,
+              streaming: false,
+              content: t.content || "Generation stopped.",
+            }
+          : t,
+      ),
+    );
+  }, [activeRequest]);
+
   return {
-    sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk,
+    sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, stopAsking,
     question, setQuestion, topK, setTopK, asking, historyFailed, loadingMessages,
-    thinkingLabel: THINKING_STATES[thinkingState], removeSession, removeEvidence,
+    thinkingLabel: THINKING_STATES[thinkingState],
+    thinkingSteps: THINKING_STATES.slice(0, thinkingState + 1).map((s) => s.replace(/\.\.\.$/, "")),
+    removeSession, removeEvidence,
     getRevision: () => sessionRequest.current,
   };
 }
