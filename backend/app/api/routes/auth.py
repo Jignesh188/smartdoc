@@ -11,7 +11,7 @@ from pymongo.errors import DuplicateKeyError
 from app.services.pdf_storage import delete_workspace_data
 from app.core.database import mongo_manager
 from app.core.logger import get_logger
-from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
+from app.core.rate_limit import enforce_rate_limit, rate_limit_ip, refund_rate_limits
 from app.core.security import (
     clear_auth_cookie,
     create_auth_session,
@@ -122,10 +122,7 @@ async def login(payload: LoginRequest, request: Request, response: Response) -> 
     )
 
     # Only failed sign-ins count against the two login limits.
-    await db[Collections.RATE_LIMITS].update_many(
-        {"_id": {"$in": [ip_key, account_key]}, "count": {"$gt": 0}},
-        {"$inc": {"count": -1}},
-    )
+    await refund_rate_limits([ip_key, account_key])
     token = await create_auth_session(user_id=user["_id"], email=user["email"])
     logger.info("User signed in user_id=%s", user["_id"])
     set_auth_cookie(response, token)
@@ -191,6 +188,9 @@ async def delete_my_account(
         if ns:
             await pinecone_manager.delete_namespace(ns)
 
+    jti = str(current_user.get("_auth_jti", ""))
+    if jti:
+        await revoke_auth_session(jti, user_id)
     logger.info("Deleted account and queued provider cleanup user_id=%s", user_id)
     clear_auth_cookie(response)
     return {"status": "deleted", "user_id": user_id}

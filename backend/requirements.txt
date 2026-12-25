@@ -8,6 +8,9 @@ python-dotenv==1.2.4
 motor==3.7.1
 pymongo==4.20.3
 
+# Optional Redis Cache (Async, fail-open)
+redis>=5.2.0
+
 # Pinecone Vector DB
 pinecone[grpc]==7.3.0
 

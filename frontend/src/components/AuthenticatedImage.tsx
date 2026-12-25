@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import StatusMark from "@/components/rb/StatusMark";
 import { authFetch, getApiUrl } from "@/lib/auth";
+import { CACHE_TTL, imageCache } from "@/lib/cache";
 
 export function AuthenticatedImage({
   src,
@@ -13,22 +14,29 @@ export function AuthenticatedImage({
   className?: string;
   style?: React.CSSProperties;
 }) {
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [objectUrl, setObjectUrl] = useState<string | null>(() => imageCache.get(src) ?? null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let active = true;
-    let createdUrl: string | null = null;
     setFailed(false);
-    setObjectUrl(null);
 
     if (
       !src.startsWith("/api/v1/sources/images/") &&
       !/^\/api\/v1\/sources\/src_[a-f0-9]+\/pages\/\d+\/preview$/.test(src)
     ) {
+      setObjectUrl(null);
       setFailed(true);
       return;
     }
+
+    const cached = imageCache.get(src);
+    if (cached) {
+      setObjectUrl(cached);
+      return;
+    }
+
+    setObjectUrl(null);
     const controller = new AbortController();
     authFetch(`${getApiUrl()}${src}`, { signal: controller.signal })
       .then((res) => {
@@ -37,7 +45,8 @@ export function AuthenticatedImage({
       })
       .then((blob) => {
         if (!active) return;
-        createdUrl = URL.createObjectURL(blob);
+        const createdUrl = URL.createObjectURL(blob);
+        imageCache.set(src, createdUrl, CACHE_TTL.IMAGES_MS);
         setObjectUrl(createdUrl);
       })
       .catch(() => {
@@ -47,7 +56,6 @@ export function AuthenticatedImage({
     return () => {
       active = false;
       controller.abort();
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
   }, [src]);
 

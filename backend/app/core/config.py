@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     MONGODB_URI: str = Field(default="mongodb://localhost:27017", repr=False)
     MONGODB_DB_NAME: str = "smartdoc"
 
+    # Optional Redis Cache (fail-open; falls back to MongoDB/in-memory when unset or unreachable)
+    REDIS_URL: str = Field(default="", repr=False)
+    REDIS_ENABLED: bool = True
+    REDIS_KEY_PREFIX: str = "smartdoc:v1"
+
     # Pinecone
     PINECONE_API_KEY: str = Field(default="", repr=False)
     PINECONE_INDEX_NAME: str = "smartdoc-gemini-3072"

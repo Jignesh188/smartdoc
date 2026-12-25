@@ -11,9 +11,42 @@ from pymongo.errors import PyMongoError
 
 from app.core.config import get_settings
 from app.core.database import mongo_manager
+from app.core.redis_cache import hash_id, redis_cache
 from app.models.collections import Collections
 
 AUTH_COOKIE_NAME = "smartdoc_token"
+_SESSION_CACHE_TTL_SECONDS = 60
+
+
+def _session_cache_key(jti: str) -> str:
+    return redis_cache.key("session", hash_id(jti))
+
+
+def _sanitize_cached_user(user: dict[str, Any]) -> dict[str, Any]:
+    """Strip secrets like password_hash before caching user session metadata in Redis."""
+    created_at = user.get("created_at")
+    return {
+        "_id": user["_id"],
+        "email": user["email"],
+        "full_name": user["full_name"],
+        "preferred_language": user.get("preferred_language", "auto"),
+        "is_active": bool(user.get("is_active", True)),
+        "created_at": created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+    }
+
+
+def _restore_cached_user(data: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(data, dict) or not data.get("_id") or not data.get("email"):
+        return None
+    created_at = data.get("created_at")
+    if isinstance(created_at, str):
+        try:
+            created_at = datetime.fromisoformat(created_at)
+        except ValueError:
+            return None
+    if not isinstance(created_at, datetime):
+        return None
+    return {**data, "created_at": created_at}
 
 
 def set_auth_cookie(response: Response, token: str) -> None:
@@ -97,6 +130,7 @@ async def revoke_auth_session(jti: str, user_id: str) -> None:
     """Revoke a server-side auth session immediately on logout."""
     if not jti:
         return
+    await redis_cache.delete(_session_cache_key(jti))
     db = mongo_manager.db
     await db[Collections.AUTH_SESSIONS].update_one(
         {"_id": jti, "user_id": user_id},
@@ -138,6 +172,7 @@ async def refresh_auth_session(jti: str, user_id: str, email: str) -> str:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session has expired or been signed out.",
         )
+    await redis_cache.delete(_session_cache_key(jti))
     return create_access_token(user_id=user_id, email=email, jti=jti)
 
 
@@ -157,6 +192,20 @@ async def get_current_user(request: Request) -> dict[str, Any]:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid authentication session.",
         )
+
+    # Fast path: check Redis session cache (stores sanitized user only, never password_hash/JWT).
+    cache_key = _session_cache_key(jti)
+    cached_raw = await redis_cache.get_json(cache_key)
+    if cached_raw is not None:
+        cached_user = _restore_cached_user(cached_raw)
+        if cached_user and cached_user["_id"] == user_id:
+            if not cached_user.get("is_active", True):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This account has been deactivated.",
+                )
+            cached_user["_auth_jti"] = jti
+            return cached_user
 
     try:
         db = await mongo_manager.connect()
@@ -185,5 +234,11 @@ async def get_current_user(request: Request) -> dict[str, Any]:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been deactivated.",
         )
+
+    remaining = int((session_doc["expires_at"] - datetime.now(timezone.utc)).total_seconds())
+    ttl = min(_SESSION_CACHE_TTL_SECONDS, remaining)
+    if ttl > 0:
+        await redis_cache.set_json(cache_key, _sanitize_cached_user(user), ttl)
+
     user["_auth_jti"] = jti
     return user

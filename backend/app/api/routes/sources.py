@@ -13,6 +13,7 @@ from app.api.routes import ResourceId
 from app.api.presenters import source_out
 from app.core.database import mongo_manager
 from app.core.logger import get_logger
+from app.core.redis_cache import hash_id, redis_cache
 from app.core.security import get_current_user
 from app.models.schemas import (
     GalleryGroupOut, PageEvidenceOut, SourceOut, SourceOverviewOut,
@@ -57,9 +58,17 @@ async def preview(source_id: ResourceId, page: int, current_user=Depends(get_cur
     if not source or not storage.is_searchable(source) or page < 1 or page > source.get("page_count", 0):
         raise HTTPException(404, "Page unavailable.")
     cache_key = (current_user["_id"], source_id, source.get("content_hash", ""), page)
+    redis_preview_key = redis_cache.key(
+        "preview", hash_id(current_user["_id"]), source_id, source.get("content_hash", ""), str(page)
+    )
     cached = _get_cached_preview(cache_key)
     if cached is not None:
         return Response(cached, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, no-store"})
+    redis_cached = await redis_cache.get_bytes(redis_preview_key)
+    if redis_cached is not None:
+        _set_cached_preview(cache_key, redis_cached)
+        return Response(redis_cached, media_type="image/jpeg",
                         headers={"Cache-Control": "private, no-store"})
     try:
         original = await storage.original(source)
@@ -67,6 +76,7 @@ async def preview(source_id: ResourceId, page: int, current_user=Depends(get_cur
         raise HTTPException(404, "Original unavailable.") from None
     rendered = await preview_page(original, page)
     _set_cached_preview(cache_key, rendered)
+    await redis_cache.set_bytes(redis_preview_key, rendered, ttl_seconds=600)
     return Response(rendered, media_type="image/jpeg",
                     headers={"Cache-Control": "private, no-store"})
 

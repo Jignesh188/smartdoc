@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { authFetch, getApiUrl, logoutSession, refreshSession } from "@/lib/auth";
+import { CACHE_TTL, cacheKey, clearAllCache, dataCache } from "@/lib/cache";
 import { useRouter } from "next/navigation";
 import type { UserProfile, WorkspaceItem } from "@/types";
 
@@ -14,6 +15,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
   const handleLogout = useCallback(async () => {
     activeRequest.current?.abort();
     activeRequest.current = null;
+    clearAllCache();
     setAuthChecking(true);
     const confirmed = await logoutSession();
     router.replace(confirmed ? "/login" : "/login?logout=unconfirmed");
@@ -38,10 +40,14 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
       throw new Error(typeof body?.detail === "string" ? body.detail : "Could not create workspace.");
     }
     const created: WorkspaceItem = await res.json();
-    setWorkspaces((prev) => [...prev, created]);
+    setWorkspaces((prev) => {
+      const next = [...prev, created];
+      if (user?.id) dataCache.set(cacheKey(user.id, "workspaces"), next, CACHE_TTL.WORKSPACES_MS);
+      return next;
+    });
     selectWorkspace(created);
     return created;
-  }, [selectWorkspace]);
+  }, [selectWorkspace, user?.id]);
 
   const deleteWorkspace = useCallback(async (id: string): Promise<void> => {
     const res = await authFetch(`${getApiUrl()}/api/v1/workspaces/${encodeURIComponent(id)}`, {
@@ -54,6 +60,11 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     }
     setWorkspaces((prev) => {
       const next = prev.filter((w) => w.id !== id);
+      if (user?.id) {
+        dataCache.set(cacheKey(user.id, "workspaces"), next, CACHE_TTL.WORKSPACES_MS);
+        dataCache.delete(cacheKey(user.id, "sessions", id));
+        dataCache.delete(cacheKey(user.id, "sources", id));
+      }
       if (workspace?.id === id) {
         activeRequest.current?.abort();
         activeRequest.current = null;
@@ -61,7 +72,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
       }
       return next;
     });
-  }, [workspace, activeRequest]);
+  }, [workspace, activeRequest, user?.id]);
 
   const deleteAccount = useCallback(async (): Promise<void> => {
     activeRequest.current?.abort();
@@ -74,6 +85,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
       const body = await res.json().catch(() => null);
       throw new Error(typeof body?.detail === "string" ? body.detail : "Could not delete account.");
     }
+    clearAllCache();
     setAuthChecking(true);
     router.replace("/login");
   }, [router, activeRequest]);
@@ -82,6 +94,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     const endSession = () => {
       activeRequest.current?.abort();
       activeRequest.current = null;
+      clearAllCache();
       setAuthChecking(true);
       router.replace("/login");
     };
@@ -111,6 +124,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
         if (!ws.ok) throw new Error();
         const list: WorkspaceItem[] = await ws.json();
         if (!signal.aborted) {
+          dataCache.set(cacheKey(profile.id, "workspaces"), list, CACHE_TTL.WORKSPACES_MS);
           setUser(profile);
           setWorkspaces(list);
           setWorkspace(list[0] ?? null);

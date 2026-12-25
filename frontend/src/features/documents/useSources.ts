@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { authFetch, getApiUrl } from "@/lib/auth";
+import { CACHE_TTL, cacheKey, dataCache } from "@/lib/cache";
 import type { SourceItem, WorkspaceItem } from "@/types";
 
-export function useSources(workspace: WorkspaceItem | null) {
+export function useSources(workspace: WorkspaceItem | null, userId?: string) {
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const workspaceId = workspace?.id;
@@ -11,6 +12,12 @@ export function useSources(workspace: WorkspaceItem | null) {
 
   const fetchSources = useCallback(async () => {
     if (!workspaceId) return;
+    const key = cacheKey(userId, "sources", workspaceId);
+    const cached = dataCache.get(key) as SourceItem[] | undefined;
+    if (cached) {
+      setSources(cached);
+      setRefreshFailed(false);
+    }
     const start = ++revision.current;
     const list: SourceItem[] = [];
     try {
@@ -29,13 +36,14 @@ export function useSources(workspace: WorkspaceItem | null) {
         const sorted = Array.from(new Map(list.map(s => [s.id, s])).values()).sort(
           (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
         );
+        dataCache.set(key, sorted, CACHE_TTL.SOURCES_MS);
         setSources(sorted);
         setRefreshFailed(false);
       }
     } catch {
-      if (revision.current === start) setRefreshFailed(true);
+      if (revision.current === start && !cached) setRefreshFailed(true);
     }
-  }, [workspaceId]);
+  }, [workspaceId, userId]);
 
   useEffect(() => {
     current.current = workspaceId;
@@ -64,11 +72,18 @@ export function useSources(workspace: WorkspaceItem | null) {
 
   const updateSource = useCallback((source: SourceItem) => {
     if (source.workspace_id !== current.current) return;
-    setSources(list => [source, ...list.filter(s => s.id !== source.id)]);
-  }, []);
+    setSources(list => {
+      const next = [source, ...list.filter(s => s.id !== source.id)];
+      dataCache.set(cacheKey(userId, "sources", source.workspace_id), next, CACHE_TTL.SOURCES_MS);
+      return next;
+    });
+  }, [userId]);
 
   function removeSource(id: string) {
     revision.current++;
+    if (workspaceId) {
+      dataCache.delete(cacheKey(userId, "sources", workspaceId));
+    }
     setSources(list => list.filter(s => s.id !== id));
   }
   return { sources, refreshFailed, fetchSources, updateSource, removeSource };

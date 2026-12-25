@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { authFetch, getApiUrl } from "@/lib/auth";
+import { CACHE_TTL, cacheKey, dataCache, messageCache } from "@/lib/cache";
 import { streamAnswer } from "@/lib/chatStream";
 import type { ChatTurn, ChatSessionItem, ChatMessageItem, WorkspaceItem } from "@/types";
 
@@ -31,7 +32,7 @@ async function loadChatPages<T extends { id: string }>(
 }
 
 export function useChat(workspace: WorkspaceItem | null,
-  activeRequest: React.RefObject<AbortController | null>, showChat: () => void) {
+  activeRequest: React.RefObject<AbortController | null>, showChat: () => void, userId?: string) {
   const sessionRequest = useRef(0);
   const [question, setQuestion] = useState("");
   const [topK, setTopKState] = useState<number>(() => {
@@ -65,6 +66,12 @@ export function useChat(workspace: WorkspaceItem | null,
   const sessionListRequest = useRef(0);
   const fetchSessions = useCallback(async () => {
     if (!workspace) return;
+    const key = cacheKey(userId, "sessions", workspace.id);
+    const cached = dataCache.get(key) as ChatSessionItem[] | undefined;
+    if (cached) {
+      setSessionListFailed(false);
+      setChatSessions(cached);
+    }
     const revision = ++sessionListRequest.current;
     try {
       const sessions = await loadChatPages<ChatSessionItem>(
@@ -73,13 +80,14 @@ export function useChat(workspace: WorkspaceItem | null,
         () => revision === sessionListRequest.current,
       );
       if (sessions && revision === sessionListRequest.current) {
+        dataCache.set(key, sessions, CACHE_TTL.SESSIONS_MS);
         setSessionListFailed(false);
         setChatSessions(sessions);
       }
     } catch {
-      if (revision === sessionListRequest.current) setSessionListFailed(true);
+      if (revision === sessionListRequest.current && !cached) setSessionListFailed(true);
     }
-  }, [workspace]);
+  }, [workspace, userId]);
 
   const handleNewChat = useCallback(() => {
     activeRequest.current?.abort();
@@ -102,21 +110,31 @@ export function useChat(workspace: WorkspaceItem | null,
     const revision = ++sessionRequest.current;
     setAsking(false);
     setHistoryFailed(false);
-    setTurns([]);
-    setLoadingMessages(true);
+    const key = cacheKey(userId, "messages", session.id);
+    const cached = messageCache.get(key) as ChatMessageItem[] | undefined;
+    if (cached) {
+      setTurns(cached);
+      setLoadingMessages(false);
+    } else {
+      setTurns([]);
+      setLoadingMessages(true);
+    }
     try {
       const messages = await loadChatPages<ChatMessageItem>(
         `sessions/${session.id}/messages`,
         200,
         () => revision === sessionRequest.current,
       );
-      if (messages && revision === sessionRequest.current) setTurns(messages);
+      if (messages && revision === sessionRequest.current) {
+        messageCache.set(key, messages, CACHE_TTL.MESSAGES_MS);
+        setTurns(messages);
+      }
     } catch {
-      if (revision === sessionRequest.current) setHistoryFailed(true);
+      if (revision === sessionRequest.current && !cached) setHistoryFailed(true);
     } finally {
       if (revision === sessionRequest.current) setLoadingMessages(false);
     }
-  }, [activeRequest, showChat]);
+  }, [activeRequest, showChat, userId]);
 
   useEffect(() => { void fetchSessions(); }, [fetchSessions]);
   useEffect(() => {
@@ -183,12 +201,21 @@ export function useChat(workspace: WorkspaceItem | null,
             ...list.filter(item => item.id !== sessionId)] : list;
         });
         setSessionId(data.session_id);
+        messageCache.delete(cacheKey(userId, "messages", data.session_id));
 
-        setTurns((prev) =>
-          prev.map((t) =>
+        setTurns((prev) => {
+          const next = prev.map((t) =>
             t.id === loadingTurn.id ? { ...data.assistant_message, renderKey: loadingTurn.id } : t,
-          ),
-        );
+          );
+          if (data.session_id) {
+            messageCache.set(
+              cacheKey(userId, "messages", data.session_id),
+              next.filter((t) => !t.isLoading && !t.streaming),
+              CACHE_TTL.MESSAGES_MS,
+            );
+          }
+          return next;
+        });
       } catch (err) {
         if (controller.signal.aborted) return;
         setTurns((prev) =>
@@ -210,11 +237,15 @@ export function useChat(workspace: WorkspaceItem | null,
         }
       }
     },
-    [question, asking, loadingMessages, historyFailed, workspace, sessionId, topK, fetchSessions, activeRequest],
+    [question, asking, loadingMessages, historyFailed, workspace, sessionId, topK, fetchSessions, activeRequest, userId],
   );
 
   function removeSession(id: string, revision: number) {
     sessionListRequest.current++;
+    messageCache.delete(cacheKey(userId, "messages", id));
+    if (workspace?.id) {
+      dataCache.delete(cacheKey(userId, "sessions", workspace.id));
+    }
     setChatSessions((prev) => prev.filter((s) => s.id !== id));
     if (sessionId === id && revision === sessionRequest.current) handleNewChat();
   }
@@ -232,10 +263,17 @@ export function useChat(workspace: WorkspaceItem | null,
       throw new Error(typeof body?.detail === "string" ? body.detail : "Could not rename conversation.");
     }
     const updated: ChatSessionItem = await res.json();
-    setChatSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-  }, []);
+    setChatSessions((prev) => {
+      const next = prev.map((s) => (s.id === updated.id ? updated : s));
+      if (workspace?.id) {
+        dataCache.set(cacheKey(userId, "sessions", workspace.id), next, CACHE_TTL.SESSIONS_MS);
+      }
+      return next;
+    });
+  }, [workspace?.id, userId]);
 
   function removeEvidence(id: string) {
+    messageCache.clear();
     const codeSplit = /(^ *```[^\n]*\n[\s\S]*?(?:^ *```[ \t]*$|(?![\s\S]))|^ *~~~[^\n]*\n[\s\S]*?(?:^ *~~~[ \t]*$|(?![\s\S]))|`+[^`\n]+`+)/gm;
     setTurns((prev) =>
       prev.map((turn) => {

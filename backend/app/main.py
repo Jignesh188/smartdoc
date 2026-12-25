@@ -14,6 +14,7 @@ from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.database import mongo_manager
 from app.core.logger import RequestLogMiddleware, get_logger, setup_logging
+from app.core.redis_cache import redis_cache
 
 logger = get_logger("main")
 
@@ -26,6 +27,10 @@ async def lifespan(_: FastAPI):
         await mongo_manager.connect()
     except Exception as exc:
         logger.error("Database initialization failed: %s", type(exc).__name__)
+    try:
+        await redis_cache.connect()
+    except Exception as exc:
+        logger.warning("Redis initialization skipped: %s", type(exc).__name__)
     from app.services.caption_recovery import run
     worker = asyncio.create_task(run(), name="pdf-caption-recovery")
     try:
@@ -33,6 +38,7 @@ async def lifespan(_: FastAPI):
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+        await redis_cache.close()
         await mongo_manager.close()
     logger.info("SmartDoc Backend stopped.")
 

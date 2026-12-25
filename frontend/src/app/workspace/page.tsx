@@ -171,8 +171,8 @@ export default function WorkspacePage() {
     sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, stopAsking, question, setQuestion,
     topK, setTopK, asking, historyFailed, loadingMessages, thinkingLabel, thinkingSteps, removeSession, renameSession,
     removeEvidence, getRevision,
-  } = useChat(workspace, activeRequest, showChat);
-  const { sources, refreshFailed, fetchSources, updateSource, removeSource } = useSources(workspace);
+  } = useChat(workspace, activeRequest, showChat, user?.id);
+  const { sources, refreshFailed, fetchSources, updateSource, removeSource } = useSources(workspace, user?.id);
   const {
     receipt, sending, uploadError, setUploadError, handleFileUpload,
     forgetUpload, dismissUpload,
