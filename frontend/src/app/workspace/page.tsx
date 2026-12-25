@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Layers,
   Menu,
+  Pencil,
   Upload,
   ZoomIn,
   ZoomOut,
@@ -527,7 +528,7 @@ export default function WorkspacePage() {
           <strong>
             {activeView === "chat"
               ? chatSessions.find((s) => s.id === sessionId)?.title ||
-                workspace?.name
+              workspace?.name
               : activeView === "images"
                 ? "Extracted Images"
                 : activeView === "documents"
@@ -660,7 +661,7 @@ export default function WorkspacePage() {
         {activeView === "documents" && (
           <DocumentLibrary sources={sources} usage={usage} uploadButton={uploadButton}
             ask={ask} inspect={inspect} deletingId={deletingId}
-            onDelete={({id, title}) => setPendingDelete({ id, title, kind: "document" })} />
+            onDelete={({ id, title }) => setPendingDelete({ id, title, kind: "document" })} />
         )}
         {activeView === "images" && (
           <ImageGallery galleryGroups={galleryGroups} loadingGallery={loadingGallery}
@@ -767,8 +768,14 @@ export default function WorkspacePage() {
         />
       )}
       {renaming && (
-        <Dialog label="Rename conversation" close={() => !renameSaving && setRenaming(null)}>
+        <Dialog
+          className="renameDialog"
+          label="Rename conversation"
+          icon={<Pencil aria-hidden="true" />}
+          close={() => !renameSaving && setRenaming(null)}
+        >
           <form
+            className="renameForm"
             onSubmit={async (e) => {
               e.preventDefault();
               if (renameSaving) return;
@@ -785,20 +792,33 @@ export default function WorkspacePage() {
               }
             }}
           >
-            <input
-              autoFocus
-              aria-label="Conversation title"
-              maxLength={150}
-              value={renaming.title}
-              onChange={(e) => setRenaming({ ...renaming, title: e.target.value })}
-            />
-            {renameError && <p className="deleteError" role="alert">{renameError}</p>}
-            <div className="deleteActions">
+            <div className="renameField">
+              <div className="renameFieldMeta">
+                <label htmlFor="rename-conversation-input">Conversation title</label>
+                <span className="renameCount" aria-live="polite">
+                  {renaming.title.length}/150
+                </span>
+              </div>
+              <input
+                id="rename-conversation-input"
+                autoFocus
+                maxLength={150}
+                placeholder="Enter a clear title for this chat"
+                value={renaming.title}
+                onChange={(e) => setRenaming({ ...renaming, title: e.target.value })}
+              />
+            </div>
+            {renameError && <p className="renameError" role="alert">{renameError}</p>}
+            <div className="renameActions">
               <button type="button" className="outlined" disabled={renameSaving} onClick={() => setRenaming(null)}>
                 Cancel
               </button>
-              <button type="submit" className="primary" disabled={renameSaving || !renaming.title.trim()}>
-                {renameSaving ? "Saving…" : "Save"}
+              <button
+                type="submit"
+                className="primary"
+                disabled={renameSaving || !renaming.title.trim()}
+              >
+                {renameSaving ? "Saving…" : "Save changes"}
               </button>
             </div>
           </form>
@@ -841,12 +861,12 @@ export default function WorkspacePage() {
                   action.kind === "account"
                     ? deleteAccount()
                     : deleteWorkspace(action.id).then(() => {
-                        handleNewChat();
-                        setDetail("");
-                        setEvidenceViewer(null);
-                        setDestructiveAction(null);
-                        pushToast("Workspace deleted", action.title, "success");
-                      });
+                      handleNewChat();
+                      setDetail("");
+                      setEvidenceViewer(null);
+                      setDestructiveAction(null);
+                      pushToast("Workspace deleted", action.title, "success");
+                    });
                 void task
                   .catch((err) => {
                     setDestructiveError(err instanceof Error ? err.message : "Deletion failed.");
