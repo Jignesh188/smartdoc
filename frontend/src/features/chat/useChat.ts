@@ -12,6 +12,28 @@ const THINKING_STATES = [
   "Reviewing sources...",
 ];
 
+const LINK_THINKING_STATES = [
+  "Validating link",
+  "Scraping webpage structure",
+  "Organizing Markdown sections",
+  "Generating embeddings",
+  "Saving to vector store",
+  "Preparing grounded answer",
+];
+
+const CHAT_URL_RE = /https?:\/\/[^\s<>"']+/i;
+
+function extractFirstUrl(text: string): string | null {
+  const match = text.match(CHAT_URL_RE);
+  if (!match) return null;
+  let url = match[0];
+  while (url && ".,;:!?)]}>\"'".includes(url[url.length - 1])) {
+    if (url.endsWith(")") && (url.match(/\(/g)?.length ?? 0) >= (url.match(/\)/g)?.length ?? 0)) break;
+    url = url.slice(0, -1);
+  }
+  return url || null;
+}
+
 async function loadChatPages<T extends { id: string }>(
   path: string,
   limit: number,
@@ -56,6 +78,8 @@ export function useChat(workspace: WorkspaceItem | null,
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [asking, setAsking] = useState(false);
   const [thinkingState, setThinkingState] = useState(0);
+  const [activeLinkUrl, setActiveLinkUrl] = useState<string | null>(null);
+  const [showLinkLattice, setShowLinkLattice] = useState(false);
 
   // Chat history (synced with MongoDB)
   const [chatSessions, setChatSessions] = useState<ChatSessionItem[]>([]);
@@ -139,11 +163,28 @@ export function useChat(workspace: WorkspaceItem | null,
   useEffect(() => { void fetchSessions(); }, [fetchSessions]);
   useEffect(() => {
     if (!asking) return;
+    const states = activeLinkUrl && showLinkLattice ? LINK_THINKING_STATES : THINKING_STATES;
     const interval = setInterval(() => {
-      setThinkingState((prev) => (prev + 1) % THINKING_STATES.length);
-    }, 2000);
+      setThinkingState((prev) =>
+        activeLinkUrl && showLinkLattice
+          ? Math.min(prev + 1, states.length - 1)
+          : (prev + 1) % states.length,
+      );
+    }, activeLinkUrl && showLinkLattice ? 2500 : 2000);
     return () => clearInterval(interval);
-  }, [asking]);
+  }, [asking, activeLinkUrl, showLinkLattice]);
+  useEffect(() => {
+    if (!asking || !activeLinkUrl) {
+      setShowLinkLattice(false);
+      return;
+    }
+    setShowLinkLattice(true);
+    const handoff = setTimeout(() => {
+      setShowLinkLattice(false);
+      setThinkingState(0);
+    }, 10_000);
+    return () => clearTimeout(handoff);
+  }, [asking, activeLinkUrl]);
 
   const handleAsk = useCallback(
     async (e?: React.FormEvent, overrideText?: string) => {
@@ -154,6 +195,7 @@ export function useChat(workspace: WorkspaceItem | null,
       setAsking(true);
       setQuestion("");
       setThinkingState(0);
+      setActiveLinkUrl(extractFirstUrl(trimmed));
 
       const userTurn: ChatTurn = {
         id: `u_${Date.now()}`,
@@ -234,6 +276,8 @@ export function useChat(workspace: WorkspaceItem | null,
         if (activeRequest.current === controller) {
           activeRequest.current = null;
           setAsking(false);
+          setActiveLinkUrl(null);
+          setShowLinkLattice(false);
         }
       }
     },
@@ -309,6 +353,8 @@ export function useChat(workspace: WorkspaceItem | null,
     activeRequest.current?.abort();
     activeRequest.current = null;
     setAsking(false);
+    setActiveLinkUrl(null);
+    setShowLinkLattice(false);
     setTurns((prev) =>
       prev.map((t) =>
         t.isLoading || t.streaming
@@ -326,8 +372,12 @@ export function useChat(workspace: WorkspaceItem | null,
   return {
     sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, stopAsking,
     question, setQuestion, topK, setTopK, asking, historyFailed, loadingMessages,
-    thinkingLabel: THINKING_STATES[thinkingState],
-    thinkingSteps: THINKING_STATES.slice(0, thinkingState + 1).map((s) => s.replace(/\.\.\.$/, "")),
+    activeLinkUrl,
+    showLinkLattice,
+    linkThinkingLabel: LINK_THINKING_STATES[Math.min(thinkingState, LINK_THINKING_STATES.length - 1)],
+    linkThinkingSteps: LINK_THINKING_STATES.slice(0, Math.min(thinkingState + 1, LINK_THINKING_STATES.length)),
+    thinkingLabel: THINKING_STATES[thinkingState % THINKING_STATES.length],
+    thinkingSteps: THINKING_STATES.slice(0, (thinkingState % THINKING_STATES.length) + 1).map((s) => s.replace(/\.\.\.$/, "")),
     removeSession, renameSession, removeEvidence,
     getRevision: () => sessionRequest.current,
   };

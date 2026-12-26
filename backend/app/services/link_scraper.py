@@ -1,0 +1,508 @@
+"""Async Firecrawl single-page scraper with Markdown-structured LangChain chunking.
+
+Stores zero local files: scraped Markdown, extracted links, image references,
+and metadata are chunked in memory, embedded in parallel, and persisted directly
+to MongoDB Atlas and Pinecone using the existing workspace RAG schema.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+from pymongo.errors import DuplicateKeyError
+
+from app.core.config import get_settings
+from app.core.database import mongo_manager
+from app.core.logger import get_logger
+from app.core.rate_limit import enforce_rate_limit
+from app.core.vector_store import pinecone_manager
+from app.services.chunking import ChunkRecord, _stable_id, normalize_unicode_nfc
+from app.services.embeddings import embedding_service
+from app.services.pdf_limits import ModelLimit
+from app.services.pdf_parser import detect_language_safe
+from app.services.pdf_storage import RETENTION, is_searchable, now, unexpired
+
+logger = get_logger("link_scraper")
+
+FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape"
+MAX_MARKDOWN_CHARS = 500_000
+MAX_LINKS_STORED = 200
+MAX_IMAGES_STORED = 100
+MAX_CHUNK_LINKS = 50
+_EMBED_CONCURRENCY = 1
+_EMBED_RATE_LIMIT_RETRIES = 3
+
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+_MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+_BARE_URL_RE = re.compile(r"https?://[^\s<>\"'\)\]]+", re.IGNORECASE)
+_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$", re.MULTILINE)
+
+
+class LinkScrapeError(RuntimeError):
+    """User-safe error raised when Firecrawl scraping or URL indexing fails."""
+
+
+@dataclass
+class ScrapedPage:
+    url: str
+    domain: str
+    title: str
+    description: str
+    markdown: str
+    links: list[str] = field(default_factory=list)
+    images: list[str] = field(default_factory=list)
+    language: str = "en"
+
+
+def _safe_absolute_url(candidate: str, base_url: str) -> str | None:
+    cleaned = (candidate or "").strip().rstrip(".,;")
+    if not cleaned or len(cleaned) > 2048:
+        return None
+    if cleaned.startswith(("data:", "javascript:", "mailto:", "tel:", "#")):
+        return None
+    absolute = urljoin(base_url, cleaned)
+    parts = urlsplit(absolute)
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        return None
+    return absolute
+
+
+def _extract_links_and_images(
+    markdown: str,
+    base_url: str,
+    extra_links: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Extract links and image URLs preserving exact top-to-bottom page order."""
+    links: dict[str, None] = {}
+    images: dict[str, None] = {}
+
+    for match in _MD_IMAGE_RE.findall(markdown):
+        abs_url = _safe_absolute_url(match, base_url)
+        if abs_url:
+            images.setdefault(abs_url, None)
+
+    for match in _MD_LINK_RE.findall(markdown):
+        abs_url = _safe_absolute_url(match, base_url)
+        if abs_url:
+            links.setdefault(abs_url, None)
+
+    for match in _BARE_URL_RE.findall(markdown):
+        abs_url = _safe_absolute_url(match, base_url)
+        if abs_url:
+            links.setdefault(abs_url, None)
+
+    for raw in extra_links or []:
+        if isinstance(raw, str):
+            abs_url = _safe_absolute_url(raw, base_url)
+            if abs_url:
+                links.setdefault(abs_url, None)
+
+    return list(links)[:MAX_LINKS_STORED], list(images)[:MAX_IMAGES_STORED]
+
+
+def _chunk_links_and_images(piece: str, base_url: str) -> tuple[list[str], list[str]]:
+    links, images = _extract_links_and_images(piece, base_url)
+    combined: dict[str, None] = {}
+    for u in links:
+        combined.setdefault(u, None)
+    for u in images:
+        combined.setdefault(u, None)
+    return list(combined)[:MAX_CHUNK_LINKS], images[:MAX_CHUNK_LINKS]
+
+
+async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
+    """Call Firecrawl REST API asynchronously for a single webpage."""
+    settings = get_settings()
+    api_key = settings.FIRECRAWL_API_KEY.strip()
+    if not api_key:
+        raise LinkScrapeError("Link scraping is not configured (missing FIRECRAWL_API_KEY).")
+
+    timeout_seconds = max(5, int(settings.FIRECRAWL_TIMEOUT_SECONDS))
+    payload = {
+        "url": url,
+        "formats": ["markdown", "links"],
+        "onlyMainContent": False,
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0)) as client:
+            response = await client.post(FIRECRAWL_SCRAPE_URL, json=payload, headers=headers)
+    except httpx.TimeoutException as exc:
+        logger.warning("Firecrawl timeout for url_hash=%s", hashlib.sha256(url.encode()).hexdigest()[:12])
+        raise LinkScrapeError("Scraping timed out. Please try again or check if the website is reachable.") from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Firecrawl HTTP error (%s)", type(exc).__name__)
+        raise LinkScrapeError("Could not reach the scraping service. Please try again.") from exc
+
+    status = response.status_code
+    if status != 200:
+        logger.warning("Firecrawl returned HTTP %d", status)
+        if status in (401, 403):
+            raise LinkScrapeError("Link scraping credentials were rejected. Check FIRECRAWL_API_KEY.")
+        if status == 402:
+            raise LinkScrapeError("Firecrawl quota or credits have been exhausted.")
+        if status == 404:
+            raise LinkScrapeError("That webpage could not be found.")
+        if status == 410:
+            raise LinkScrapeError("The scraping endpoint is deprecated or unavailable (HTTP 410).")
+        if status == 429:
+            raise LinkScrapeError("Scraping rate limit reached. Please wait a moment and try again.")
+        raise LinkScrapeError("Could not scrape that webpage right now. Please try again.")
+
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise LinkScrapeError("Received an invalid response from the scraping service.") from exc
+
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict):
+        raise LinkScrapeError("No webpage content was returned.")
+
+    raw_markdown = data.get("markdown") or ""
+    if not isinstance(raw_markdown, str):
+        raw_markdown = ""
+    markdown = raw_markdown.replace("\x00", "").strip()
+    if not markdown:
+        raise LinkScrapeError("No readable Markdown content was found on that webpage.")
+    if len(markdown) > MAX_MARKDOWN_CHARS:
+        markdown = markdown[:MAX_MARKDOWN_CHARS]
+
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    parts = urlsplit(url)
+    domain = (parts.hostname or url).lower()
+    raw_title = str(metadata.get("title") or metadata.get("ogTitle") or "").strip()
+    title = raw_title[:200] if raw_title else domain
+    description = str(metadata.get("description") or metadata.get("ogDescription") or "").strip()[:500]
+    raw_links = data.get("links") if isinstance(data.get("links"), list) else []
+
+    links, images = await asyncio.to_thread(_extract_links_and_images, markdown, url, raw_links)
+    language = await asyncio.to_thread(detect_language_safe, markdown[:4000])
+
+    logger.info(
+        "Scraped webpage domain=%s chars=%d links=%d images=%d",
+        domain, len(markdown), len(links), len(images),
+    )
+    return ScrapedPage(
+        url=url,
+        domain=domain,
+        title=title,
+        description=description,
+        markdown=markdown,
+        links=links,
+        images=images,
+        language=language,
+    )
+
+
+def _is_markdown_table(text: str) -> bool:
+    return "|" in text and bool(_TABLE_SEP_RE.search(text))
+
+
+def chunk_scraped_markdown(
+    source_id: str,
+    content_hash: str,
+    scraped: ScrapedPage,
+) -> list[ChunkRecord]:
+    """Split scraped Markdown using LangChain MarkdownHeaderTextSplitter + RecursiveCharacterTextSplitter."""
+    settings = get_settings()
+    md_splitter = MarkdownHeaderTextSplitter(
+        headers_to_split_on=[
+            ("#", "h1"),
+            ("##", "h2"),
+            ("###", "h3"),
+            ("####", "h4"),
+        ],
+        strip_headers=False,
+    )
+    text_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=settings.CHUNK_SIZE,
+        chunk_overlap=settings.CHUNK_OVERLAP,
+        separators=["\n\n", "\n", "। ", ". ", "? ", "! ", " ", ""],
+    )
+
+    header_docs = md_splitter.split_text(scraped.markdown)
+    if not header_docs:
+        raw_sections = [("", scraped.markdown)]
+    else:
+        raw_sections = []
+        for doc in header_docs:
+            meta = doc.metadata or {}
+            section = " > ".join(
+                str(meta[k]).strip()
+                for k in ("h1", "h2", "h3", "h4")
+                if meta.get(k) and str(meta[k]).strip()
+            )
+            raw_sections.append((section, doc.page_content))
+
+    chunks: list[ChunkRecord] = []
+    chunk_idx = 0
+    for section, body in raw_sections:
+        normalized = normalize_unicode_nfc(body)
+        if not normalized:
+            continue
+        pieces = text_splitter.split_text(normalized)
+        for piece in pieces:
+            piece_clean = piece.strip()
+            if not piece_clean:
+                continue
+            kind = "table" if _is_markdown_table(piece_clean) else "text"
+            extracted_links, _ = _chunk_links_and_images(piece_clean, scraped.url)
+            header_prefix = f"Source: {scraped.title}\nURL: {scraped.url}\n"
+            if section:
+                header_prefix += f"Section: {section}\n"
+            parent_id = _stable_id(source_id, content_hash, "url", chunk_idx)
+            chunks.append(
+                ChunkRecord(
+                    parent_id=parent_id,
+                    kind=kind,
+                    page_number=1,
+                    chunk_index=chunk_idx,
+                    text_for_embedding=header_prefix + piece_clean,
+                    raw_content=piece_clean,
+                    language=detect_language_safe(piece_clean) or scraped.language,
+                    token_estimate=max(1, len(piece_clean) // 4),
+                    extracted_links=extracted_links,
+                    section=section,
+                )
+            )
+            chunk_idx += 1
+
+    return chunks
+
+
+async def _embed_in_parallel(texts: list[str]) -> list[list[float]]:
+    """Embed chunk batches with bounded pacing and retry/backoff on HTTP 429."""
+    batch_size = get_settings().EMBEDDING_BATCH_SIZE
+    batches = [texts[i : i + batch_size] for i in range(0, len(texts), batch_size)]
+    sem = asyncio.Semaphore(_EMBED_CONCURRENCY)
+
+    async def _run_batch(batch: list[str], index: int) -> list[list[float]]:
+        async with sem:
+            if index > 0:
+                await asyncio.sleep(0.5)
+            for attempt in range(_EMBED_RATE_LIMIT_RETRIES + 1):
+                try:
+                    return await embedding_service.embed_passages(batch)
+                except ModelLimit:
+                    if attempt >= _EMBED_RATE_LIMIT_RETRIES:
+                        raise
+                    wait_seconds = 3.0 * (2 ** attempt)
+                    logger.warning(
+                        "Gemini embedding rate limit on batch %d/%d; retrying in %.0fs",
+                        index + 1, len(batches), wait_seconds,
+                    )
+                    await asyncio.sleep(wait_seconds)
+            raise ModelLimit(429)
+
+    results = await asyncio.gather(*(_run_batch(b, i) for i, b in enumerate(batches)))
+    vectors: list[list[float]] = []
+    for group in results:
+        vectors.extend(group)
+    return vectors
+
+
+async def ingest_url_source(
+    url: str,
+    user_id: str,
+    workspace_id: str,
+    namespace: str,
+) -> dict[str, Any]:
+    """
+    Scrape (or reuse cached) webpage, chunk Markdown, embed in parallel,
+    and persist to MongoDB Atlas and Pinecone.
+
+    Returns a summary dict:
+        {"source_id", "title", "url", "domain", "description", "chunk_count",
+         "table_count", "link_count", "image_count", "reused"}
+    """
+    db = mongo_manager.db
+    content_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    owner = {"user_id": user_id, "workspace_id": workspace_id}
+
+    existing = await db.sources.find_one({**owner, "content_hash": content_hash, **unexpired()})
+    if existing and is_searchable(existing):
+        return {
+            "source_id": existing["_id"],
+            "title": existing.get("title", url),
+            "url": existing.get("source_url", url),
+            "domain": existing.get("domain", urlsplit(url).hostname or url),
+            "description": existing.get("description", ""),
+            "chunk_count": existing.get("chunk_count", 0),
+            "table_count": existing.get("table_chunk_count", 0),
+            "link_count": existing.get("link_count", 0),
+            "image_count": existing.get("image_count", 0),
+            "reused": True,
+        }
+
+    # Rate limit only when an actual Firecrawl scrape is needed.
+    await enforce_rate_limit("link_scrape", user_id, max_requests=5, window_seconds=60)
+
+    scraped = await scrape_url_with_firecrawl(url)
+    source_id = f"src_{uuid.uuid4().hex[:16]}"
+    chunks = await asyncio.to_thread(chunk_scraped_markdown, source_id, content_hash, scraped)
+    if not chunks:
+        raise LinkScrapeError("No searchable content could be extracted from that webpage.")
+
+    vectors = await _embed_in_parallel([c.text_for_embedding for c in chunks])
+    if len(vectors) != len(chunks):
+        raise LinkScrapeError("Embedding count mismatch while indexing webpage.")
+
+    created_at = now()
+    delete_at = created_at + RETENTION
+    table_count = sum(1 for c in chunks if c.kind == "table")
+    text_count = sum(1 for c in chunks if c.kind == "text")
+    total_tokens = sum(c.token_estimate for c in chunks)
+
+    source_doc: dict[str, Any] = {
+        "_id": source_id,
+        "user_id": user_id,
+        "workspace_id": workspace_id,
+        "namespace": namespace,
+        "source_type": "url",
+        "source_url": scraped.url,
+        "domain": scraped.domain,
+        "title": scraped.title,
+        "description": scraped.description,
+        "original_filename": scraped.url,
+        "file_size_bytes": len(scraped.markdown.encode("utf-8")),
+        "content_hash": content_hash,
+        "page_count": 1,
+        "tokens": total_tokens,
+        "detected_language": scraped.language,
+        "status": "indexed",
+        "warnings": [],
+        "chunk_count": len(chunks),
+        "text_chunk_count": text_count,
+        "table_chunk_count": table_count,
+        "image_chunk_count": 0,
+        "link_count": len(scraped.links),
+        "image_count": len(scraped.images),
+        "raw_markdown": scraped.markdown,
+        "extracted_links": scraped.links,
+        "extracted_images": scraped.images,
+        "wrote_vectors": True,
+        "created_at": created_at,
+        "updated_at": created_at,
+        "delete_at": delete_at,
+    }
+
+    pinecone_records = []
+    raw_docs = []
+    chunk_docs = []
+    for c, vec in zip(chunks, vectors):
+        vector_id = f"vec_{c.parent_id}"
+        pinecone_records.append(
+            {
+                "id": vector_id,
+                "values": vec,
+                "metadata": {
+                    "source_id": source_id,
+                    "workspace_id": workspace_id,
+                    "parent_id": c.parent_id,
+                    "page_number": 1,
+                    "kind": c.kind,
+                    "source_type": "url",
+                    "source_url": scraped.url,
+                    "domain": scraped.domain,
+                    "section": (c.section or "")[:200],
+                },
+            }
+        )
+        raw_docs.append(
+            {
+                "_id": f"raw_{c.parent_id}",
+                "parent_id": c.parent_id,
+                "source_id": source_id,
+                "source_title": scraped.title,
+                "source_type": "url",
+                "source_url": scraped.url,
+                "domain": scraped.domain,
+                "user_id": user_id,
+                "workspace_id": workspace_id,
+                "kind": c.kind,
+                "page_number": 1,
+                "chunk_index": c.chunk_index,
+                "section": c.section,
+                "raw_content": c.raw_content,
+                "image_url": None,
+                "language": c.language,
+                "extracted_links": c.extracted_links,
+                "created_at": created_at,
+            }
+        )
+        chunk_docs.append(
+            {
+                "_id": f"chk_{c.parent_id}",
+                "pinecone_vector_id": vector_id,
+                "parent_id": c.parent_id,
+                "source_id": source_id,
+                "source_type": "url",
+                "source_url": scraped.url,
+                "user_id": user_id,
+                "workspace_id": workspace_id,
+                "kind": c.kind,
+                "page_number": 1,
+                "chunk_index": c.chunk_index,
+                "content": c.raw_content,
+                "language": c.language,
+                "token_count": c.token_estimate,
+                "created_at": created_at,
+            }
+        )
+
+    await asyncio.to_thread(pinecone_manager.ensure_index, len(vectors[0]), upload=True)
+    await pinecone_manager.upsert_vectors(namespace=namespace, vectors=pinecone_records)
+
+    try:
+        await db.sources.insert_one(source_doc)
+        await db.raw_evidence.insert_many(raw_docs)
+        await db.document_chunks.insert_many(chunk_docs)
+    except DuplicateKeyError:
+        # Concurrent scrape of the same URL won the unique index; remove our duplicate vectors.
+        await pinecone_manager.delete_by_source(namespace, source_id)
+        winner = await db.sources.find_one({**owner, "content_hash": content_hash, **unexpired()})
+        if winner and is_searchable(winner):
+            return {
+                "source_id": winner["_id"],
+                "title": winner.get("title", url),
+                "url": winner.get("source_url", url),
+                "domain": winner.get("domain", scraped.domain),
+                "description": winner.get("description", ""),
+                "chunk_count": winner.get("chunk_count", 0),
+                "table_count": winner.get("table_chunk_count", 0),
+                "link_count": winner.get("link_count", 0),
+                "image_count": winner.get("image_count", 0),
+                "reused": True,
+            }
+        raise LinkScrapeError("This webpage is already being indexed. Please try again shortly.") from None
+    except Exception:
+        # Clean up any partial MongoDB/Pinecone state on failure.
+        for coll in (db.sources, db.raw_evidence, db.document_chunks):
+            await coll.delete_many({"_id": source_id} if coll is db.sources else {"source_id": source_id})
+        await pinecone_manager.delete_by_source(namespace, source_id)
+        raise
+
+    return {
+        "source_id": source_id,
+        "title": scraped.title,
+        "url": scraped.url,
+        "domain": scraped.domain,
+        "description": scraped.description,
+        "chunk_count": len(chunks),
+        "table_count": table_count,
+        "link_count": len(scraped.links),
+        "image_count": len(scraped.images),
+        "reused": False,
+    }

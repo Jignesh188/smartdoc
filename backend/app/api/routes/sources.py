@@ -55,7 +55,7 @@ async def preview(source_id: ResourceId, page: int, current_user=Depends(get_cur
     from app.services.ingestion_service import preview_page
     owner = {"user_id": current_user["_id"], "_id": source_id}
     source = await mongo_manager.db.sources.find_one({**owner, **storage.unexpired()})
-    if not source or not storage.is_searchable(source) or page < 1 or page > source.get("page_count", 0):
+    if not source or source.get("source_type", "pdf") != "pdf" or not storage.is_searchable(source) or page < 1 or page > source.get("page_count", 0):
         raise HTTPException(404, "Page unavailable.")
     cache_key = (current_user["_id"], source_id, source.get("content_hash", ""), page)
     redis_preview_key = redis_cache.key(
@@ -122,9 +122,62 @@ async def overview(workspace_id: str = Query(min_length=1, max_length=64), offse
     await _verify_workspace_owner(workspace_id, uid)
     query = {"workspace_id": workspace_id, "user_id": uid, "status": {"$ne": "processing"}, **storage.unexpired()}
     db = mongo_manager.db
-    docs = await db.sources.find(query).sort(
+    docs = await db.sources.find(
+        query,
+        {"raw_markdown": 0, "extracted_links": 0, "extracted_images": 0},
+    ).sort(
         [("created_at", -1), ("_id", -1)]).skip(offset).to_list(201)
     return {"sources": [source_out(d) for d in docs[:200]], "more": len(docs) > 200}
+
+
+@router.get("/{source_id}/markdown")
+async def get_url_source_markdown(
+    source_id: ResourceId,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return full scraped Markdown content and metadata for a URL source."""
+    db = mongo_manager.db
+    source = await db.sources.find_one(
+        {"_id": source_id, "user_id": current_user["_id"], "source_type": "url", **storage.unexpired()}
+    )
+    if not source or not storage.is_searchable(source):
+        raise HTTPException(status_code=404, detail="Scraped link not found.")
+
+    markdown = source.get("raw_markdown")
+    links = list(source.get("extracted_links") or [])
+    images = list(source.get("extracted_images") or [])
+    if not isinstance(markdown, str) or not markdown.strip():
+        # Compatibility fallback for URLs scraped before raw_markdown was stored on the source doc.
+        docs = await (
+            db.raw_evidence
+            .find({"source_id": source_id, "user_id": current_user["_id"]})
+            .sort("chunk_index", 1)
+            .to_list(length=500)
+        )
+        markdown = "\n\n".join(str(d.get("raw_content", "")).strip() for d in docs if d.get("raw_content"))
+        if not links:
+            seen_links: dict[str, None] = {}
+            for d in docs:
+                for u in d.get("extracted_links") or []:
+                    if isinstance(u, str):
+                        seen_links.setdefault(u, None)
+            links = list(seen_links)[:200]
+
+    return {
+        "source_id": source["_id"],
+        "title": source.get("title", ""),
+        "source_url": source.get("source_url", ""),
+        "domain": source.get("domain", ""),
+        "description": source.get("description", ""),
+        "markdown": markdown or "",
+        "extracted_links": links,
+        "extracted_images": images,
+        "chunk_count": source.get("chunk_count", 0),
+        "table_chunk_count": source.get("table_chunk_count", 0),
+        "link_count": source.get("link_count", len(links)),
+        "image_count": source.get("image_count", len(images)),
+        "created_at": source.get("created_at"),
+    }
 
 
 @router.get("/{source_id}/pages/{page_number}/evidence", response_model=list[PageEvidenceOut])

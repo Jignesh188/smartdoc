@@ -76,14 +76,38 @@ export function EvidencePanel({
           gap={6}
         />
       </div>
+      {chunk.source_url && /^https?:\/\//i.test(chunk.source_url) && (
+        <a
+          className="block"
+          href={chunk.source_url}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {chunk.source_url}
+        </a>
+      )}
       {tab === "Preview" ? (
-        <>
-          {zoomControls}
-          {renderPreview(chunk.source_id, chunk.page_number || 1)}
-          <button onClick={() => onInspect(chunk.source_id, chunk.page_number || 1)}>
-            Open full viewer
-          </button>
-        </>
+        chunk.source_url && /^https?:\/\//i.test(chunk.source_url) ? (
+          <div className="card">
+            <p>Webpage sources do not have a PDF page image preview.</p>
+            <a
+              className="block"
+              href={chunk.source_url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open original webpage
+            </a>
+          </div>
+        ) : (
+          <>
+            {zoomControls}
+            {renderPreview(chunk.source_id, chunk.page_number || 1)}
+            <button onClick={() => onInspect(chunk.source_id, chunk.page_number || 1)}>
+              Open full viewer
+            </button>
+          </>
+        )
       ) : (
         <>
           <blockquote>

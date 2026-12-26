@@ -1659,6 +1659,240 @@ dialog .controls,
   position: relative;
 }
 
+/* Links Data library & formatted full-page Markdown reader */
+.linksSearch {
+  flex: 1 1 260px;
+  max-width: 460px;
+}
+.linksEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 48px 24px;
+  color: var(--muted);
+}
+.linksEmpty svg {
+  color: var(--accent-text);
+  width: 28px;
+  height: 28px;
+}
+.linksGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
+  gap: 16px;
+}
+.linkCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+}
+.linkCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.linkDomainTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linkCardTitle {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.linkCardUrl {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.linkStatsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.linkCardActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.linkCardActions button.primary {
+  flex: 1;
+  padding: 9px 12px;
+}
+.linksReaderWrap {
+  max-width: 980px;
+}
+.linkReaderHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.linkReaderActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.linkReaderCard {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: clamp(18px, 3vw, 32px);
+}
+.linkReaderMeta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.linkReaderMeta h1 {
+  font-size: clamp(22px, 2.6vw, 30px);
+}
+.linkReaderDesc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14.5px;
+}
+.linkReaderUrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  word-break: break-all;
+}
+.linkReaderTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.linkMarkdown {
+  font-size: 15px;
+  line-height: 1.72;
+}
+.linkMarkdown :is(h1, h2, h3, h4) {
+  margin: 26px 0 10px;
+  letter-spacing: -0.025em;
+}
+.linkMarkdown h1 { font-size: 24px; }
+.linkMarkdown h2 { font-size: 20px; border-bottom: 1px solid var(--line-soft); padding-bottom: 6px; }
+.linkMarkdown h3 { font-size: 17px; }
+.linkMarkdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line-soft);
+  margin: 12px 0;
+  background: var(--sub);
+}
+.linkMarkdown blockquote {
+  margin: 14px 0;
+  padding: 12px 16px;
+  border-left: 3px solid var(--accent);
+  background: var(--soft);
+  border-radius: 0 8px 8px 0;
+}
+.linkRawMarkdown {
+  margin: 0;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--sub);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 70dvh;
+  overflow: auto;
+}
+.linkExtractedList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.linkExtractedItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line-soft);
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  text-decoration: none;
+}
+.linkExtractedItem span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linkExtractedItem:hover {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+/* Real-time LatticeLoader row for link scraping in chat (plain, borderless) */
+.linkLoaderCard {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 0;
+  color: var(--ink);
+}
+.linkLoaderUrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(100%, 520px);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.linkLoaderUrl svg {
+  width: 13px;
+  height: 13px;
+  color: var(--accent-text);
+  flex: none;
+}
+.linkLoaderUrl span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dropOverlay {
   position: fixed;
   inset: 14px;

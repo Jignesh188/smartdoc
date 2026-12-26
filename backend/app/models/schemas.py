@@ -112,7 +112,8 @@ class SourceOut(BaseModel):
     id: str
     workspace_id: str
     user_id: str
-    source_type: Literal["pdf"] = "pdf"
+    source_type: Literal["pdf", "url"] = "pdf"
+    source_url: Optional[str] = None
     title: str
     original_filename: str
     file_size_bytes: int
@@ -177,6 +178,7 @@ class RetrievedChunkOut(BaseModel):
     content_preview: str
     full_content: Optional[str] = None
     image_url: Optional[str] = None
+    source_url: Optional[str] = None
     extracted_links: list[str] = Field(default_factory=list)
 
 
@@ -190,6 +192,7 @@ class CitationOut(BaseModel):
     score: float
     snippet: str
     image_url: Optional[str] = None
+    source_url: Optional[str] = None
     extracted_links: list[str] = Field(default_factory=list)
 
 

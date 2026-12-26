@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     REDIS_ENABLED: bool = True
     REDIS_KEY_PREFIX: str = "smartdoc:v1"
 
+    # Firecrawl single-page link scraper (used when users send URLs in chat)
+    FIRECRAWL_API_KEY: str = Field(default="", repr=False)
+    FIRECRAWL_TIMEOUT_SECONDS: int = Field(default=30, ge=5, le=120)
+
     # Pinecone
     PINECONE_API_KEY: str = Field(default="", repr=False)
     PINECONE_INDEX_NAME: str = "smartdoc-gemini-3072"

@@ -11,6 +11,7 @@ import {
   Copy,
   FileText,
   FolderOpen,
+  Globe,
   Layers,
   Menu,
   Pencil,
@@ -21,6 +22,7 @@ import {
 import { Attachment01Icon, File02Icon } from "@hugeicons/core-free-icons";
 import PromptBar from "@/components/rb/PromptBar";
 import ThoughtLine from "@/components/rb/ThoughtLine";
+import LatticeLoader from "@/components/rb/LatticeLoader";
 import StatusMark from "@/components/rb/StatusMark";
 import HoldButton from "@/components/rb/HoldButton";
 import { AppSidebar } from "@/components/rb/AppSidebar";
@@ -40,6 +42,10 @@ import type { GalleryImageItem } from "@/types";
 
 const DocumentLibrary = dynamic(
   () => import("@/features/documents/DocumentLibrary").then((m) => m.DocumentLibrary),
+  { ssr: false },
+);
+const LinksLibrary = dynamic(
+  () => import("@/features/documents/LinksLibrary").then((m) => m.LinksLibrary),
   { ssr: false },
 );
 const ImageGallery = dynamic(
@@ -112,7 +118,7 @@ export default function WorkspacePage() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   // Sidebar view & Extracted Images Gallery
   const [activeView, setActiveView] = useState<
-    "chat" | "images" | "documents" | "settings"
+    "chat" | "images" | "documents" | "links" | "settings"
   >("chat");
   const [lightboxImage, setLightboxImage] = useState<{
     item: GalleryImageItem;
@@ -170,7 +176,7 @@ export default function WorkspacePage() {
   }, []);
   const {
     sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, stopAsking, question, setQuestion,
-    topK, setTopK, asking, historyFailed, loadingMessages, thinkingLabel, thinkingSteps, removeSession, renameSession,
+    topK, setTopK, asking, historyFailed, loadingMessages, activeLinkUrl, showLinkLattice, linkThinkingLabel, thinkingLabel, thinkingSteps, removeSession, renameSession,
     removeEvidence, getRevision,
   } = useChat(workspace, activeRequest, showChat, user?.id);
   const { sources, refreshFailed, fetchSources, updateSource, removeSource } = useSources(workspace, user?.id);
@@ -310,6 +316,9 @@ export default function WorkspacePage() {
     setEvidenceViewer(null);
     if (view === "images") {
       openImagesView();
+    } else if (view === "links") {
+      setActiveView("links");
+      void fetchSources();
     } else setActiveView(view);
   }
   function ask(text: string) {
@@ -352,6 +361,7 @@ export default function WorkspacePage() {
         [
           ["chat", "Chats", MessageSquare],
           ["documents", "My Documents", FolderOpen],
+          ["links", "Links Data", Globe],
           ["images", "Images", ImageIcon],
         ] as const
       ).map(([key, title, Icon]) => (
@@ -533,7 +543,9 @@ export default function WorkspacePage() {
                 ? "Extracted Images"
                 : activeView === "documents"
                   ? "My Documents"
-                  : "Profile & Settings"}
+                  : activeView === "links"
+                    ? "Links Data"
+                    : "Profile & Settings"}
           </strong>
           {activeView === "chat" ? (
             <button onClick={() => navigate("documents")}>
@@ -594,18 +606,45 @@ export default function WorkspacePage() {
                     ) : (
                       <article key={t.renderKey ?? t.id}>
                         {t.isLoading ? (
-                          <ThoughtLine
-                            working
-                            label={thinkingLabel}
-                            steps={thinkingSteps}
-                            glyph="sparkle"
-                            color="#302B28"
-                            glyphColor="#F43E01"
-                            fontSize={14}
-                            shimmer={false}
-                            collapsible
-                            showTimer
-                          />
+                          activeLinkUrl && showLinkLattice ? (
+                            <div className="linkLoaderCard">
+                              <LatticeLoader
+                                status="working"
+                                label={linkThinkingLabel}
+                                doneLabel="Done in"
+                                errorLabel="Failed after"
+                                pattern="orbit"
+                                grid={3}
+                                shape="round"
+                                color="var(--accent, #F43E01)"
+                                doneColor="#167347"
+                                errorColor="#B3261E"
+                                cellSize={5}
+                                gap={2}
+                                fontSize={14}
+                                step={90}
+                                idleOpacity={0.15}
+                                showTimer
+                              />
+                              <span className="linkLoaderUrl" title={activeLinkUrl}>
+                                <Globe size={13} aria-hidden="true" />
+                                <span>{activeLinkUrl}</span>
+                              </span>
+                            </div>
+                          ) : (
+                            <ThoughtLine
+                              working
+                              label={thinkingLabel}
+                              steps={thinkingSteps}
+                              glyph="sparkle"
+                              color="#302B28"
+                              glyphColor="#F43E01"
+                              fontSize={14}
+                              shimmer={false}
+                              collapsible
+                              showTimer
+                            />
+                          )
                         ) : (
                           <>
                             <div className="turnBrand">
@@ -662,6 +701,17 @@ export default function WorkspacePage() {
           <DocumentLibrary sources={sources} usage={usage} uploadButton={uploadButton}
             ask={ask} inspect={inspect} deletingId={deletingId}
             onDelete={({ id, title }) => setPendingDelete({ id, title, kind: "document" })} />
+        )}
+        {activeView === "links" && (
+          <LinksLibrary
+            sources={sources}
+            deletingId={deletingId}
+            onRefresh={() => void fetchSources()}
+            onAsk={ask}
+            onDelete={(src) => setPendingDelete({ id: src.id, title: src.title, kind: "document" })}
+            onCopy={(value, key) => void copy(value, key)}
+            copied={copied}
+          />
         )}
         {activeView === "images" && (
           <ImageGallery galleryGroups={galleryGroups} loadingGallery={loadingGallery}

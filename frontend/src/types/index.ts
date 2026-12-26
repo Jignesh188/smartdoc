@@ -17,6 +17,8 @@ export interface WorkspaceItem {
 export interface SourceItem {
   id: string;
   workspace_id: string;
+  source_type?: "pdf" | "url";
+  source_url?: string | null;
   title: string;
   original_filename: string;
   file_size_bytes: number;
@@ -47,6 +49,7 @@ export interface RetrievedChunk {
   content_preview: string;
   full_content?: string | null;
   image_url?: string | null;
+  source_url?: string | null;
   extracted_links: string[];
 }
 
@@ -89,6 +92,7 @@ export interface CitationItem {
   score: number;
   snippet: string;
   image_url?: string | null;
+  source_url?: string | null;
 }
 
 export interface ChatTurn {

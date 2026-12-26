@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   FolderOpen,
+  Globe,
   Image as ImageIcon,
   MessageSquare,
   Pencil,
@@ -25,8 +26,8 @@ interface SessionGroup {
 interface AppSidebarProps {
   open: boolean;
   onClose: () => void;
-  activeView: 'chat' | 'images' | 'documents' | 'settings';
-  onNavigate: (view: 'chat' | 'images' | 'documents' | 'settings') => void;
+  activeView: 'chat' | 'images' | 'documents' | 'links' | 'settings';
+  onNavigate: (view: 'chat' | 'images' | 'documents' | 'links' | 'settings') => void;
   onNewChat: () => void;
   onOpenSearch: () => void;
   shortcutLabel: string;
@@ -45,6 +46,7 @@ interface AppSidebarProps {
 const NAV_ITEMS = [
   { key: 'chat', label: 'Chats', Icon: MessageSquare },
   { key: 'documents', label: 'My Documents', Icon: FolderOpen },
+  { key: 'links', label: 'Links Data', Icon: Globe },
   { key: 'images', label: 'Images', Icon: ImageIcon },
 ] as const;
 
