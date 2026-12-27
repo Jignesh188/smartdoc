@@ -31,13 +31,15 @@ async def lifespan(_: FastAPI):
         await redis_cache.connect()
     except Exception as exc:
         logger.warning("Redis initialization skipped: %s", type(exc).__name__)
-    from app.services.caption_recovery import run
+    from app.services.caption_recovery import run, sweep_loop
+    sweeper = asyncio.create_task(sweep_loop(), name="source-cleanup")
     worker = asyncio.create_task(run(), name="pdf-caption-recovery")
     try:
         yield
     finally:
         worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        sweeper.cancel()
+        await asyncio.gather(worker, sweeper, return_exceptions=True)
         await redis_cache.close()
         await mongo_manager.close()
     logger.info("SmartDoc Backend stopped.")

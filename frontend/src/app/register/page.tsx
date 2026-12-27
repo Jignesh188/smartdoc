@@ -3,8 +3,8 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Circle, Eye, EyeOff, Layers } from "lucide-react";
-import { Brand, studio } from "../Brand";
+import { Check, Circle, Eye, EyeOff, ArrowUpRight } from "lucide-react";
+import { AccountLayout } from "../AccountLayout";
 import { PolicyLinks } from "../PolicyLinks";
 import { getApiUrl, passwordTooLong } from "@/lib/auth";
 
@@ -94,121 +94,100 @@ export default function RegisterPage() {
   };
 
   return (
-    <div className={studio + " account"}>
-      <aside>
-        <Brand />
+    <AccountLayout>
+      <form onSubmit={handleSubmit}>
+        <input
+          name="website"
+          autoComplete="off"
+          tabIndex={-1}
+          aria-hidden="true"
+          style={{ position: "absolute", left: "-9999px", width: "1px", height: "1px", opacity: 0, pointerEvents: "none" }}
+        />
+        <header>
+          <h1>Create your account</h1>
+        </header>
+        {error && (
+          <div role="alert" className="alert">
+            {error}
+          </div>
+        )}
+        <label>
+          Full name
+          <input
+            required
+            autoComplete="name"
+            placeholder="Your full name"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+          />
+        </label>
+        <label>
+          Email address
+          <input
+            required
+            autoComplete="email"
+            type="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </label>
         <div>
-          <h1>Turn dense PDFs into a searchable knowledge base.</h1>
-          <div className="card sample">
-            <strong>
-              <Layers /> Multimodal indexing
-            </strong>
-            <p>
-              Text, tables and captioned figures stay together in your
-              workspace.
-            </p>
+          <label htmlFor="password">Password</label>
+          <div className="secret">
+            <input
+              id="password"
+              required
+              autoComplete="new-password"
+              type={visible ? "text" : "password"}
+              placeholder="Enter your password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button
+              type="button"
+              aria-label={visible ? "Hide password" : "Show password"}
+              onClick={() => show(!visible)}
+            >
+              {visible ? <EyeOff /> : <Eye />}
+            </button>
           </div>
         </div>
-        <p>Multimodal document intelligence across text, tables and figures.</p>
-      </aside>
-      <main>
-        <form onSubmit={handleSubmit}>
+        <div className="rules">
+          {Object.values(checks).map((ok, i) => (
+            <span key={i} className={ok ? "ready" : ""}>
+              {ok ? <Check /> : <Circle />}
+              {
+                [
+                  "8+ characters",
+                  "Uppercase letter",
+                  "Lowercase letter",
+                  "One number",
+                ][i]
+              }
+            </span>
+          ))}
+        </div>
+        <label>
+          Confirm password
           <input
-            name="website"
-            autoComplete="off"
-            tabIndex={-1}
-            aria-hidden="true"
-            style={{ position: "absolute", left: "-9999px", width: "1px", height: "1px", opacity: 0, pointerEvents: "none" }}
+            required
+            type={visible ? "text" : "password"}
+            autoComplete="new-password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+            placeholder="Repeat your password"
           />
-          <div className="mobile">
-            <Brand />
-          </div>
-          <header>
-            <h2>Create your account</h2>
-            <p>Start asking grounded questions across your PDFs.</p>
-          </header>
-          {error && (
-            <div role="alert" className="alert">
-              {error}
-            </div>
-          )}
-          <label>
-            Full name
-            <input
-              required
-              autoComplete="name"
-              placeholder="Your full name"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-            />
-          </label>
-          <label>
-            Email address
-            <input
-              required
-              autoComplete="email"
-              type="email"
-              placeholder="you@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </label>
-          <div>
-            <label htmlFor="password">Password</label>
-            <div className="secret">
-              <input
-                id="password"
-                required
-                autoComplete="new-password"
-                type={visible ? "text" : "password"}
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-              <button
-                type="button"
-                aria-label={visible ? "Hide password" : "Show password"}
-                onClick={() => show(!visible)}
-              >
-                {visible ? <EyeOff /> : <Eye />}
-              </button>
-            </div>
-          </div>
-          <div className="rules">
-            {Object.values(checks).map((ok, i) => (
-              <span key={i} className={ok ? "ready" : ""}>
-                {ok ? <Check /> : <Circle />}
-                {
-                  [
-                    "8+ characters",
-                    "Uppercase letter",
-                    "Lowercase letter",
-                    "One number",
-                  ][i]
-                }
-              </span>
-            ))}
-          </div>
-          <label>
-            Confirm password
-            <input
-              required
-              type={visible ? "text" : "password"}
-              autoComplete="new-password"
-              value={confirm}
-              onChange={(e) => setConfirm(e.target.value)}
-              placeholder="Repeat your password"
-            />
-          </label>
-          <button className="primary" disabled={loading}>
-            {loading ? "Please wait…" : "Create account"}
-          </button>
-          <PolicyLinks />
-          <p className="center">
-            Already have an account? <Link href="/login">Sign in</Link>
-          </p>
-        </form>
-      </main>
-    </div>
+        </label>
+        <button className="btn-ember" type="submit" disabled={loading}>
+          {loading ? "Please wait…" : "Create account"}
+          <ArrowUpRight size={17} aria-hidden="true" />
+        </button>
+        <div className="account-policies"><PolicyLinks /></div>
+        <p className="center">
+          Already have an account? <Link href="/login">Sign in</Link>
+        </p>
+      </form>
+    </AccountLayout>
   );
 }

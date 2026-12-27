@@ -78,11 +78,11 @@ def build_multimodal_chunks(
             if not normalized:
                 continue
             pieces = splitter.split_text(normalized)
-            for piece in pieces:
+            for index, piece in enumerate(pieces):
                 piece_clean = piece.strip()
                 if not piece_clean:
                     continue
-                links = _links(piece_clean, annotations)
+                links = _links(piece_clean, annotations if index == 0 else set())
                 parent_id = _stable_id(source_id, content_hash, "text", elem.page_number, chunk_idx - page_start)
                 chunks.append(
                     ChunkRecord(
@@ -118,7 +118,13 @@ def build_multimodal_chunks(
                 length += len(row)+1
             table_pieces.append("\n".join(header+group))
             table_id = _stable_id(source_id, "table", elem.page_number, chunk_idx-page_start)
-            for piece in table_pieces:
+            bounded = []
+            for table in table_pieces:
+                if len(table) <= settings.CHUNK_SIZE:
+                    bounded.append((table, False))
+                else:
+                    bounded.extend((part, i > 0) for i, part in enumerate(splitter.split_text(table)))
+            for piece, continuation in bounded:
                 parent_id = _stable_id(source_id, content_hash, "table", elem.page_number, chunk_idx - page_start)
                 chunks.append(
                     ChunkRecord(
@@ -127,6 +133,7 @@ def build_multimodal_chunks(
                         page_number=elem.page_number,
                         chunk_index=chunk_idx,
                         table_id=table_id,
+                        continuation=continuation,
                         text_for_embedding=f"Table {elem.context}\n{piece}",
                         raw_content=piece,
                         section=elem.context,

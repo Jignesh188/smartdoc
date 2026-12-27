@@ -13,7 +13,7 @@ interface Props {
   sources: SourceItem[];
   usage: ReactNode;
   uploadButton: ReactNode;
-  ask: (text: string) => void;
+  ask: (text: string, sourceId?: string) => void;
   inspect: (id: string) => void;
   deletingId: string | null;
   onDelete: (source: SourceItem) => void;
@@ -133,7 +133,7 @@ export function DocumentLibrary({
             <div className="inline">
               <button
                 disabled={s.status !== "indexed"}
-                onClick={() => ask("In " + s.title + ", ")}
+                onClick={() => ask("In " + s.title + ", ", s.id)}
               >
                 Ask
               </button>

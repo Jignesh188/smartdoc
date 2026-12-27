@@ -20,9 +20,9 @@ from app.models.schemas import (
     RetrievedChunkOut,
 )
 from app.services.link_scraper import LinkScrapeError, ingest_url_source
-from app.services.pdf_limits import ModelError, ModelLimit, model_limit
+from app.services.pdf_limits import provider_budget, ModelError, ModelLimit, model_limit
 from app.services.retrieval import hybrid_search, rerank
-from app.services.pdf_storage import unexpired, is_searchable
+from app.services.pdf_storage import unexpired, is_searchable, transaction, touch_workspace
 from app.services.url_detector import InvalidLinkError, extract_url_and_question, validate_public_url
 
 logger = get_logger("rag_pipeline")
@@ -113,7 +113,7 @@ async def _resolve_session(
     workspace_id: str,
     user_id: str,
     session_id: Optional[str],
-) -> str:
+) -> tuple[str, str]:
     db = mongo_manager.db
     if session_id:
         existing = await db["chat_sessions"].find_one(
@@ -121,9 +121,9 @@ async def _resolve_session(
         )
         if not existing:
             raise ChatResourceNotFound("Session not found.")
-        return session_id
+        return session_id, existing.get("response_language", "auto")
 
-    return f"ses_{uuid.uuid4().hex[:16]}"
+    return f"ses_{uuid.uuid4().hex[:16]}", "auto"
 
 
 async def _maybe_set_session_title(
@@ -180,7 +180,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         raise ChatResourceNotFound("Workspace not found.")
     namespace = workspace["pinecone_namespace"]
 
-    session_id = await _resolve_session(
+    session_id, response_language = await _resolve_session(
         req.workspace_id,
         user_id,
         req.session_id,
@@ -236,7 +236,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     scraped_summary: Optional[dict[str, Any]] = None
     url_only_reply: Optional[str] = None
     retrieval_req = req
-    if raw_url:
+    if raw_url and not req.source_id:
         normalized_url = await validate_public_url(raw_url)
         scraped_summary = await ingest_url_source(
             url=normalized_url,
@@ -278,8 +278,18 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     instant_reply = url_only_reply if url_only_reply is not None else _match_simple_greeting(req.question)
     owner = {"workspace_id": req.workspace_id, "user_id": user_id}
     projection = {"title": 1, "status": 1}
-    ready = [] if instant_reply else await db.sources.distinct("_id", {**owner, "status": "indexed", **unexpired()})
+    selected = req.source_id or (scraped_summary["source_id"] if scraped_summary else None)
+    scope = {**owner, "status": "indexed", **unexpired()}
+    if selected:
+        scope["_id"] = selected
+    ready = [] if instant_reply else await db.sources.distinct("_id", scope)
+    if selected and not instant_reply:
+        if selected not in ready:
+            raise ChatResourceNotFound("Selected source is unavailable.")
+        ready = [selected]
     matches = await hybrid_search(retrieval_req, owner, namespace, ready)
+    if selected:
+        matches = [hit for hit in matches if hit.get("source_id") == selected]
     if scraped_summary:
         target_id = scraped_summary["source_id"]
         target_matches = [m for m in matches if m.get("source_id") == target_id]
@@ -297,8 +307,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
                 {"source_id": d["source_id"], "parent_id": d["parent_id"], "score": 0.0, "fusion": 1.0}
                 for d in fallback_docs
             ]
-            other_matches = [m for m in matches if m.get("source_id") != target_id]
-            matches = target_matches + other_matches
+            matches = target_matches
     logger.info("Hybrid retrieval returned %d candidates", len(matches))
 
     # 2. Hydrate raw evidence from MongoDB Atlas
@@ -325,11 +334,6 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     max_context_chars = 24000
     used_context_chars = 0
     ranked_matches = rerank(retrieval_req.question, matches, raw_by_parent)
-    if scraped_summary:
-        target_id = scraped_summary["source_id"]
-        ranked_matches = [m for m in ranked_matches if m.get("source_id") == target_id] + [
-            m for m in ranked_matches if m.get("source_id") != target_id
-        ]
     for match in ranked_matches:
         if len(retrieved_chunks) >= req.top_k:
             break
@@ -338,13 +342,10 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         if not raw or raw["source_id"] != match.get("source_id"):
             continue
         raw_text = raw.get("raw_content", match.get("text", ""))
-        if context_blocks and used_context_chars + len(raw_text) > max_context_chars:
-            break
         kind = raw.get("kind", match.get("kind", "text"))
         if kind == "image":
             if images_in_context >= req.max_images:
                 continue
-            images_in_context += 1
         idx = len(citations) + 1
         source_id = raw.get("source_id", match.get("source_id", ""))
         source_title = raw.get("source_title", match.get("source_title", "PDF Document"))
@@ -356,6 +357,16 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         image_url = raw.get("image_url")
         score = round(float(match.get("score", 0.0)), 4)
 
+        label = f"[{idx}] Source: {source_title} | Page: {page_number or '?'} | Type: {kind.upper()}"
+        block = (
+            f"{label}\nImage Visual Description: {raw_text}"
+            if kind == "image"
+            else f"{label}\n{raw_text}"
+        )
+        if used_context_chars + len(block) + 7 > max_context_chars:
+            continue
+        if kind == "image":
+            images_in_context += 1
         retrieved_chunks.append(
             RetrievedChunkOut(
                 parent_id=parent_id,
@@ -390,14 +401,8 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             )
         )
 
-        label = f"[{idx}] Source: {source_title} | Page: {page_number or '?'} | Type: {kind.upper()}"
-        block = (
-            f"{label}\nImage Visual Description: {raw_text}"
-            if kind == "image"
-            else f"{label}\n{raw_text}"
-        )
         context_blocks.append(block)
-        used_context_chars += len(block)
+        used_context_chars += len(block) + 7
 
     # 3. Grounded Generation via Groq (openai/gpt-oss-20b)
     model_used = None
@@ -406,8 +411,8 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         yield answer_text
     elif not retrieved_chunks:
         answer_text = (
-            "No matching evidence was found in this workspace's indexed PDFs. "
-            "Please upload a PDF or rephrase your question."
+            "No matching evidence was found in this workspace's indexed sources. "
+            "Please check your sources or rephrase your question."
         )
         yield answer_text
     else:
@@ -424,6 +429,8 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             "If the evidence does not contain the answer, state that clearly without fabricating facts. "
             "Answer in English by default, or naturally in the language the user writes in."
         )
+        if response_language.lower() != "auto" and re.fullmatch(r"[a-zA-Z]{2,12}(?:-[a-zA-Z]{2,8})?", response_language):
+            system_prompt += f" Use the session response language ({response_language}) for this answer."
         user_prompt = (
             "RETRIEVED MULTIMODAL EVIDENCE:\n\n"
             + "\n\n---\n\n".join(context_blocks)
@@ -431,6 +438,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         )
 
         try:
+            await provider_budget("GROQ", get_settings().GROQ_RPM)
             llm = _build_groq_llm()
             logger.info("Generating answer via Groq model=%s", settings.GROQ_MODEL)
             model_used = settings.GROQ_MODEL
@@ -476,14 +484,20 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         "created_at": asst_now,
     }
     # Do not create empty sessions for failed or interrupted generations.
-    if not req.session_id:
-        await db.chat_sessions.insert_one({
-            "_id": session_id, **owner, "title": "New conversation", "title_generated": False,
-            "response_language": "auto", "created_at": now, "updated_at": asst_now,
-        })
-    elif not await db.chat_sessions.find_one({"_id": session_id, **owner}, {"_id": 1}):
-        raise ChatResourceNotFound("Session not found.")
-    await db["chat_messages"].insert_many([user_doc, asst_doc])
+    async def persist(session):
+        await touch_workspace(owner, session)
+        if not req.session_id:
+            await db.chat_sessions.insert_one({
+                "_id": session_id, **owner, "title": "New conversation", "title_generated": False,
+                "response_language": "auto", "created_at": now, "updated_at": asst_now,
+            }, session=session)
+        else:
+            updated = await db.chat_sessions.update_one({"_id": session_id, **owner},
+                {"$inc": {"revision": 1}, "$max": {"updated_at": asst_now}}, session=session)
+            if not updated.matched_count:
+                raise ChatResourceNotFound("Session not found.")
+        await db.chat_messages.insert_many([user_doc, asst_doc], session=session)
+    await transaction(persist)
     # An answer may finish after the expiry task has already removed the source.
     if retrieved_chunks:
         referenced = {chunk.source_id for chunk in retrieved_chunks}
@@ -529,10 +543,6 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
                     },
                 },
             )
-    await db["chat_sessions"].update_one(
-        {"_id": session_id, "user_id": user_id},
-        {"$set": {"updated_at": asst_now}},
-    )
     await _maybe_set_session_title(session_id=session_id, user_id=user_id, updated_at=asst_now)
 
     user_out = ChatMessageOut(

@@ -30,3 +30,16 @@ class ModelUnavailable(Exception):
 
     def __init__(self, status=None):
         self.status_code = status
+
+async def provider_budget(scope: str, rpm: int):
+    """Apply a deployment-wide ceiling in addition to account limits."""
+    if not rpm:
+        return
+    from fastapi import HTTPException
+    from app.core.rate_limit import enforce_rate_limit
+    try:
+        await enforce_rate_limit("provider", scope, rpm)
+    except HTTPException as exc:
+        if exc.status_code == 429:
+            raise ModelLimit(429, provider=scope) from None
+        raise

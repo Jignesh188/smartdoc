@@ -76,11 +76,17 @@ class Settings(BaseSettings):
 
     # Concurrency, Chunking & RAG Tuning
     EMBEDDING_BATCH_SIZE: int = Field(default=32, ge=1, le=64)
-    CHUNK_SIZE: int = 1000
-    CHUNK_OVERLAP: int = 180
+    CHUNK_SIZE: int = Field(default=1400, ge=128, le=8000)
+    CHUNK_OVERLAP: int = Field(default=140, ge=0)
+    EMBEDDING_RPM: int = Field(default=0, ge=0)
+    VISION_RPM: int = Field(default=0, ge=0)
+    GROQ_RPM: int = Field(default=0, ge=0)
+    FIRECRAWL_RPM: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def _validate_security_settings(self) -> "Settings":
+        if self.CHUNK_OVERLAP >= self.CHUNK_SIZE:
+            raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE.")
         key = self.JWT_SECRET_KEY.strip()
         if len(key) < 32 or key.lower().startswith(("smartdoc-dev-", "change_this", "change_me")):
             raise ValueError("Configure JWT_SECRET_KEY with a random secret of at least 32 characters.")

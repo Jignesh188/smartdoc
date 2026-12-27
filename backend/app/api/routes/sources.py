@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections import OrderedDict
 from pathlib import Path
@@ -91,10 +92,17 @@ def verify_internal(request: Request):
 @router.get("/maintenance", dependencies=[Depends(verify_internal)])
 async def maintenance():
     await mongo_manager.connect()
-    await storage.sweep()
-    # Serverless deployments can suspend the lifespan worker between requests.
     from app.services.caption_recovery import recover_one
-    await recover_one()
+
+    async def recover():
+        async with asyncio.timeout(225):
+            while await recover_one():
+                pass
+
+    results = await asyncio.gather(asyncio.wait_for(storage.sweep(), 90), recover(), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException) and not isinstance(result, TimeoutError):
+            raise result
     return {"ok": True}
 
 

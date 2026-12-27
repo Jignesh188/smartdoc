@@ -225,6 +225,7 @@ class ChatSessionOut(BaseModel):
 
 
 class ChatQueryRequest(BaseModel):
+    source_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     workspace_id: str = Field(min_length=1, max_length=64)
     session_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
     question: str = Field(..., min_length=1, max_length=4000)

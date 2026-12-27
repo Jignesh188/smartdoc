@@ -1,0 +1,135 @@
+.sd-account {
+  position: relative;
+  isolation: isolate;
+  min-height: 100svh;
+}
+
+.sd-account main {
+  display: grid;
+  justify-items: center;
+  align-items: center;
+  min-height: calc(100svh - var(--head-h));
+  padding: 60px 32px 76px;
+}
+
+.sd-account form {
+  position: relative;
+  z-index: 2;
+  width: min(100%, 390px);
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  animation: account-enter .62s var(--ease-out) both;
+}
+
+@keyframes account-enter {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.sd-account form header {
+  margin-bottom: 8px;
+  text-align: center;
+}
+
+.sd-account h1 {
+  font-size: clamp(32px, 5vw, 46px);
+  line-height: 1.06;
+  font-weight: 600;
+  letter-spacing: -.047em;
+  text-wrap: balance;
+}
+
+.sd-account form header p {
+  margin-top: 10px;
+  color: var(--muted);
+}
+
+.sd-account label {
+  display: block;
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.sd-account input:not([aria-hidden]) {
+  display: block;
+  background: var(--paper);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  width: 100%;
+  padding: 0 15px;
+  font: 400 16px var(--sans);
+  height: 48px;
+  margin-top: 6px;
+  transition: background .2s, box-shadow .2s, border-color .2s;
+}
+
+.sd-account input::placeholder { color: #737781; }
+
+.sd-account input:focus {
+  outline: none;
+  background: white;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgb(31 75 255 / 10%);
+}
+
+.sd-account .secret { position: relative; }
+.sd-account .secret input:not([aria-hidden]) { padding-right: 50px; }
+.sd-account .secret button {
+  position: absolute;
+  inset: 2px 2px 2px auto;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border-radius: 8px;
+}
+
+.sd-account .secret svg { width: 19px; stroke-width: 1.7; }
+.sd-account .secret button:hover { color: var(--blue); }
+.sd-account .rules {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px 8px;
+  margin-top: -8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sd-account .rules span { display: flex; align-items: center; gap: 6px; }
+.sd-account .rules svg { width: 10px; height: 12px; flex: none; }
+.sd-account .rules .ready { color: var(--blue-deep); }
+.sd-account .rules .ready svg { stroke-width: 3; }
+.sd-account .alert {
+  border-left: 3px solid var(--ember);
+  padding: 8px 12px;
+  font-size: 14px;
+  color: var(--ember-deep);
+  overflow-wrap: anywhere;
+}
+.sd-account form .btn-ember { min-height: 50px; margin-top: 4px; }
+.sd-account .btn-ember:disabled { opacity: .68; cursor: wait; }
+.sd-account .center, .sd-account .account-policies {
+  font-size: 14px;
+  text-align: center;
+  color: var(--muted);
+}
+.sd-account .account-policies:empty { display: none; }
+.sd-account .account-policies a + a { margin-left: 16px; }
+.sd-account form a { color: var(--blue-deep); font-weight: 600; }
+.sd-account form a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sd-account .hero-pix { top: 16%; right: 19%; }
+.sd-account .hero-deco--r { top: 43%; }
+.sd-account .hero-deco--l { top: 47%; }
+
+@media (max-width: 760px) {
+  .sd-account main { padding-block: 44px 52px; }
+  .sd-account .head-in { padding-inline: 22px; }
+  .sd-account .hero-pix { display: block; top: 17px; right: 22px; width: 30px; height: 30px; }
+  .sd-account form { gap: 16px; }
+  .sd-account .rules { font-size: 12px; }
+}
+
+@media (max-width: 360px) {
+  .sd-account main { padding-inline: 26px; }
+  .sd-account .rules span { gap: 4px; }
+}

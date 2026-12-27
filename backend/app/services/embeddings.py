@@ -7,7 +7,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.logger import get_logger
-from app.services.pdf_limits import ModelError, ModelLimit, ModelUnavailable
+from app.services.pdf_limits import provider_budget, ModelError, ModelLimit, ModelUnavailable
 
 logger = get_logger("embeddings")
 
@@ -33,6 +33,7 @@ class GeminiEmbeddingService:
         started = time.monotonic()
         logger.info("Gemini embeddings started model=%s type=%s inputs=%d", model, kind, len(texts))
         try:
+            await provider_budget("EMBEDDING", get_settings().EMBEDDING_RPM)
             response = await self._client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/{model}:batchEmbedContents",
                 headers={"x-goog-api-key": settings.GOOGLE_API_KEY.strip()},

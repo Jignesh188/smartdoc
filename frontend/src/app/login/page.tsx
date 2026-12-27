@@ -3,8 +3,8 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, FileText } from "lucide-react";
-import { Brand, studio } from "../Brand";
+import { Eye, EyeOff, ArrowUpRight } from "lucide-react";
+import { AccountLayout } from "../AccountLayout";
 import { getApiUrl, passwordTooLong } from "@/lib/auth";
 
 export default function LoginPage() {
@@ -79,80 +79,59 @@ export default function LoginPage() {
   };
 
   return (
-    <div className={studio + " account"}>
-      <aside>
-        <Brand />
+    <AccountLayout>
+      <form onSubmit={handleSubmit}>
+        <header>
+          <h1>Welcome back</h1>
+          <p>Sign in to your workspace.</p>
+        </header>
+        {error && (
+          <div role="alert" className="alert">
+            {error}
+          </div>
+        )}
+
+        <label>
+          Email address
+          <input
+            required
+            autoComplete="email"
+            type="email"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </label>
         <div>
-          <h1>Every answer anchored to the page it came from.</h1>
-          <div className="card sample">
-            <strong>
-              <FileText /> Attention_Is_All_You_Need.pdf
-            </strong>
-            <small>Page 3</small>
-            <blockquote>
-              “Scaled Dot-Product Attention computes the dot products of the
-              query with all keys, divides each by √d_k…”
-            </blockquote>
+          <label htmlFor="password">Password</label>
+          <div className="secret">
+            <input
+              id="password"
+              required
+              autoComplete="current-password"
+              type={visible ? "text" : "password"}
+              placeholder="Enter your password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button
+              type="button"
+              aria-label={visible ? "Hide password" : "Show password"}
+              onClick={() => show(!visible)}
+            >
+              {visible ? <EyeOff /> : <Eye />}
+            </button>
           </div>
         </div>
-        <p>Multimodal document intelligence across text, tables and figures.</p>
-      </aside>
-      <main>
-        <form onSubmit={handleSubmit}>
-          <div className="mobile">
-            <Brand />
-          </div>
-          <header>
-            <h2>Welcome back</h2>
-            <p>Sign in to continue to your SmartDoc workspace.</p>
-          </header>
-          {error && (
-            <div role="alert" className="alert">
-              {error}
-            </div>
-          )}
 
-          <label>
-            Email address
-            <input
-              required
-              autoComplete="email"
-              type="email"
-              placeholder="you@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </label>
-          <div>
-            <label htmlFor="password">Password</label>
-            <div className="secret">
-              <input
-                id="password"
-                required
-                autoComplete="current-password"
-                type={visible ? "text" : "password"}
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-              <button
-                type="button"
-                aria-label={visible ? "Hide password" : "Show password"}
-                onClick={() => show(!visible)}
-              >
-                {visible ? <EyeOff /> : <Eye />}
-              </button>
-            </div>
-          </div>
-
-          <button className="primary" disabled={loading}>
-            {loading ? "Please wait…" : "Sign in"}
-          </button>
-          <p className="center">
-            New to SmartDoc? <Link href="/register">Create account</Link>
-          </p>
-        </form>
-      </main>
-    </div>
+        <button className="btn-ember" type="submit" disabled={loading}>
+          {loading ? "Please wait…" : "Sign in"}
+          <ArrowUpRight size={17} aria-hidden="true" />
+        </button>
+        <p className="center">
+          New to SmartDoc? <Link href="/register">Create account</Link>
+        </p>
+      </form>
+    </AccountLayout>
   );
 }

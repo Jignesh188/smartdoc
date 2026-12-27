@@ -190,10 +190,10 @@ export default function PromptBar({
 
   const [internalDraft, setInternalDraft] = useState('');
   const draft = value !== undefined ? value : internalDraft;
-  const setDraft = next => {
+  const setDraft = (next, sourceId) => {
     const resolved = typeof next === 'function' ? next(draft) : next;
     if (value === undefined) setInternalDraft(resolved);
-    latest.current.onValueChange?.(resolved);
+    latest.current.onValueChange?.(resolved, sourceId);
   };
 
   const [attachments, setAttachments] = useState([]);
@@ -442,7 +442,7 @@ export default function PromptBar({
         setAttachments(a => [...a, ...(Array.isArray(files) ? files : [files])]);
       });
     } else if (open === 'at') {
-      setDraft(`${head}In ${row.name}, `);
+      setDraft(`${head}In ${row.name}, `, row.key);
     } else {
       const expansion = row.prompt ?? `${row.name} `;
       setDraft(`${head}${expansion}`);

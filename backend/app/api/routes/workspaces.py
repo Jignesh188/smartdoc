@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.services.pdf_storage import delete_workspace_data, unexpired
+from app.services.pdf_storage import delete_workspace_data, unexpired, transaction
 from app.api.routes import ResourceId
 from app.core.database import mongo_manager
 from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
@@ -29,6 +29,23 @@ def _to_workspace_out(doc: dict, source_count: int = 0) -> WorkspaceOut:
     )
 
 
+async def _insert_workspace(doc, *, default=False):
+    db = mongo_manager.db
+    async def insert(session):
+        uid = doc["user_id"]
+        user = await db.users.update_one({"_id": uid, "is_active": {"$ne": False}},
+                                         {"$inc": {"workspace_revision": 1}}, session=session)
+        if not user.matched_count:
+            raise HTTPException(401, "Account unavailable.")
+        if default:
+            existing = await db.workspaces.find_one({"user_id": uid}, session=session)
+            if existing:
+                return existing
+        await db.workspaces.insert_one(doc, session=session)
+        return doc
+    return await transaction(insert)
+
+
 @router.get("", response_model=list[WorkspaceOut])
 async def list_workspaces(
     limit: int = Query(default=100, ge=1, le=100),
@@ -36,7 +53,7 @@ async def list_workspaces(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[WorkspaceOut]:
     db = mongo_manager.db
-    cursor = db["workspaces"].find({"user_id": current_user["_id"]}).sort("created_at", 1).skip(offset)
+    cursor = db["workspaces"].find({"user_id": current_user["_id"]}).sort([("created_at", 1), ("_id", 1)]).skip(offset)
     docs = await cursor.to_list(length=limit)
 
     # Auto-create a workspace only if an older user account has zero workspaces
@@ -54,8 +71,7 @@ async def list_workspaces(
                 "created_at": now,
                 "updated_at": now,
             }
-            await db["workspaces"].insert_one(new_ws)
-            docs = [new_ws]
+            docs = [await _insert_workspace(new_ws, default=True)]
 
     ws_ids = [doc["_id"] for doc in docs]
     counts_by_ws: dict[str, int] = {}
@@ -93,7 +109,7 @@ async def create_workspace(
         "created_at": now,
         "updated_at": now,
     }
-    await db["workspaces"].insert_one(doc)
+    await _insert_workspace(doc)
     return _to_workspace_out(doc, source_count=0)
 
 

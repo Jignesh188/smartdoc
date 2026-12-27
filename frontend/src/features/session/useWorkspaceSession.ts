@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { authFetch, getApiUrl, logoutSession, refreshSession } from "@/lib/auth";
-import { CACHE_TTL, cacheKey, clearAllCache, dataCache } from "@/lib/cache";
+import { cacheKey, clearAllCache, dataCache } from "@/lib/cache";
 import { useRouter } from "next/navigation";
 import type { UserProfile, WorkspaceItem } from "@/types";
 
@@ -42,7 +42,6 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     const created: WorkspaceItem = await res.json();
     setWorkspaces((prev) => {
       const next = [...prev, created];
-      if (user?.id) dataCache.set(cacheKey(user.id, "workspaces"), next, CACHE_TTL.WORKSPACES_MS);
       return next;
     });
     selectWorkspace(created);
@@ -61,7 +60,6 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     setWorkspaces((prev) => {
       const next = prev.filter((w) => w.id !== id);
       if (user?.id) {
-        dataCache.set(cacheKey(user.id, "workspaces"), next, CACHE_TTL.WORKSPACES_MS);
         dataCache.delete(cacheKey(user.id, "sessions", id));
         dataCache.delete(cacheKey(user.id, "sources", id));
       }
@@ -117,14 +115,16 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
         if (signal.aborted) return;
         if (!session.authenticated) return endSession();
         const profile: UserProfile = session.user;
-        const ws = await authFetch(`${getApiUrl()}/api/v1/workspaces`, {
-          signal,
-        });
-        if (ws.status === 401 || ws.status === 403) return;
-        if (!ws.ok) throw new Error();
-        const list: WorkspaceItem[] = await ws.json();
+        const list: WorkspaceItem[] = [];
+        for (let offset = 0; !signal.aborted; offset += 100) {
+          const ws = await authFetch(`${getApiUrl()}/api/v1/workspaces?limit=100&offset=${offset}`, { signal });
+          if (ws.status === 401 || ws.status === 403) return;
+          if (!ws.ok) throw new Error();
+          const page: WorkspaceItem[] = await ws.json();
+          list.push(...page);
+          if (page.length < 100) break;
+        }
         if (!signal.aborted) {
-          dataCache.set(cacheKey(profile.id, "workspaces"), list, CACHE_TTL.WORKSPACES_MS);
           setUser(profile);
           setWorkspaces(list);
           setWorkspace(list[0] ?? null);

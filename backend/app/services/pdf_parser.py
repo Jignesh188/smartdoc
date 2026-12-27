@@ -124,9 +124,13 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
             number = page.number + 1
             # Text, table and image boxes use unrotated page coordinates.
             page.set_rotation(0)
-            links = sorted({link["uri"] for link in page.get_links()
-                            if (link.get("uri") or "").startswith(("https://", "http://"))
-                            and len(link["uri"]) <= 2048})[:50]
+            annotations = [(a["from"], a["uri"]) for a in page.get_links()
+                           if (a.get("uri") or "").startswith(("https://", "http://"))
+                           and len(a["uri"]) <= 2048 and a.get("from")][:50]
+
+            def links_in(box):
+                return sorted({url for area, url in annotations if area.intersects(box)})
+
             images = page.get_image_info()
             if any(i["width"] * i["height"] > 32_000_000 for i in images):
                 raise InvalidPDF("An embedded image exceeds the decoding limit.")
@@ -155,7 +159,7 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
                             rect = fitz.Rect(table.bbox)
                             tables.append(rect)
                             ordered.append((rect, ExtractedElement("table", number, md,
-                                            language=script_language(md) or page_language, links=links), False))
+                                            language=script_language(md) or page_language, links=links_in(rect)), False))
                 except Exception:
                     raise InvalidPDF(f"Table extraction failed on page {number}.") from None
 
@@ -171,8 +175,10 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
                     heading |= any(s["size"] >= 15 or s["flags"] & 16 for s in spans)
                 text = "\n".join(lines).strip()
                 if text:
-                    ordered.append((fitz.Rect(block["bbox"]), ExtractedElement("text", number, text,
-                                    language=script_language(text) or page_language, links=links), heading and len(text) <= 160))
+                    box = fitz.Rect(block["bbox"])
+                    element = ExtractedElement("text", number, text,
+                        language=script_language(text) or page_language, links=links_in(box))
+                    ordered.append((box, element, heading and len(text) <= 160))
 
             seen = set()
 
@@ -209,7 +215,7 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
                     assets[digest] = data
                 seen.add(digest)
                 ordered.append((rect, ExtractedElement("image", number, image_data=assets[digest],
-                                image_hash=digest, links=links), False))
+                                image_hash=digest, links=links_in(rect)), False))
 
             for info in images:
                 add_image(fitz.Rect(info["bbox"]), info)
@@ -240,6 +246,7 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
                     raise InvalidPDF("Extracted text exceeds the processing budget.")
                 if (elem.kind == "text" and elements and elements[-1].kind == "text"
                         and elements[-1].page_number == number and elements[-1].context == section
+                        and not (elem.links or elements[-1].links)
                         and elements[-1].language == elem.language and len(elements[-1].content) < 8000):
                     elements[-1].content += "\n\n" + elem.content
                 else:

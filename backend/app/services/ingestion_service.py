@@ -5,7 +5,7 @@ import math
 import time
 import uuid
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import timedelta
 
 import httpx
@@ -25,7 +25,8 @@ from app.services.pdf_storage import RETENTION, cleanup, now, schedule_cleanup, 
 from app.services.vision_captioner import caption_single_image, valid_caption
 
 logger = get_logger("pdf")
-# Serialize all MuPDF access, including page previews.
+# Serialize MuPDF per process. Isolate preview rendering from long parses.
+_previews = None
 _parser = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf")
 PROCESS_SECONDS = 245
 
@@ -359,12 +360,21 @@ async def process_pdf(data, filename, uid, wid):
                 logger.warning("PDF cleanup deferred %s (%s)", sid, type(exc).__name__)
 
 
-async def preview_page(data, page_number):
-    def render_page():
-        import pymupdf
-        from app.services.pdf_parser import render
-        with pymupdf.open(stream=data, filetype="pdf") as pdf:
-            page = pdf[page_number - 1]
-            return render(page, page.rect)
+def _render_page(data, page_number):
+    import pymupdf
+    from app.services.pdf_parser import render
+    with pymupdf.open(stream=data, filetype="pdf") as pdf:
+        page = pdf[page_number - 1]
+        return render(page, page.rect)
 
-    return await asyncio.get_running_loop().run_in_executor(_parser, render_page)
+
+async def preview_page(data, page_number):
+    global _previews
+    loop = asyncio.get_running_loop()
+    try:
+        if _previews is None:
+            _previews = ProcessPoolExecutor(max_workers=1)
+        return await loop.run_in_executor(_previews, _render_page, data, page_number)
+    except (OSError, RuntimeError, ImportError):
+        # Some serverless runtimes prohibit subprocesses.
+        return await loop.run_in_executor(_parser, _render_page, data, page_number)

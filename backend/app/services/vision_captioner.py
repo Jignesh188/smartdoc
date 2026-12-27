@@ -11,7 +11,7 @@ import httpx
 from PIL import Image
 
 from app.core.config import get_settings
-from app.services.pdf_limits import ModelUnavailable, ModelError
+from app.services.pdf_limits import provider_budget, ModelUnavailable, ModelError
 from app.core.logger import get_logger
 
 logger = get_logger("vision_captioner")
@@ -34,6 +34,7 @@ async def _request(client, endpoint, payload, key, page):
     for attempt in range(3):
         delay = 2 ** attempt + random.random()
         try:
+            await provider_budget("VISION", get_settings().VISION_RPM)
             response = await client.post(endpoint, json=payload, headers={"x-goog-api-key": key})
         except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
             if attempt == 2:

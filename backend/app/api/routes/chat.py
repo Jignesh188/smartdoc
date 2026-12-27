@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from app.api.routes import ResourceId
 from app.core.logger import get_logger
+from app.services.pdf_storage import transaction, touch_workspace, unexpired
 from app.core.database import mongo_manager
 from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
 from app.core.security import get_current_user
@@ -105,13 +106,18 @@ async def create_session(
         "created_at": now,
         "updated_at": now,
     }
-    await db["chat_sessions"].insert_one(doc)
+    async def create(session):
+        await touch_workspace(doc, session)
+        await db.chat_sessions.insert_one(doc, session=session)
+    await transaction(create)
     return _to_session_out(doc)
 
 
 @router.get("/sessions/{session_id}/messages", response_model=list[ChatMessageOut])
 async def get_session_messages(
     session_id: ResourceId,
+    newest: bool = False,
+    before: str | None = Query(default=None, max_length=80),
     limit: int = Query(default=200, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     current_user: dict[str, Any] = Depends(get_current_user),
@@ -120,13 +126,32 @@ async def get_session_messages(
     ses = await db["chat_sessions"].find_one({"_id": session_id, "user_id": current_user["_id"]})
     if not ses:
         raise HTTPException(status_code=404, detail="Session not found.")
+    query = {"session_id": session_id, "user_id": current_user["_id"]}
+    if before:
+        anchor = await db.chat_messages.find_one({**query, "_id": before}, {"created_at": 1, "role": 1})
+        if not anchor:
+            raise HTTPException(404, "Message not found.")
+        stamp, role = anchor["created_at"], anchor["role"]
+        query["$or"] = [{"created_at": {"$lt": stamp}},
+                        {"created_at": stamp, "role": {"$gt": role}},
+                        {"created_at": stamp, "role": role, "_id": {"$lt": before}}]
+    direction = -1 if newest else 1
     cursor = (
         db["chat_messages"]
-        .find({"session_id": session_id, "user_id": current_user["_id"]})
-        .sort([("created_at", 1), ("role", -1), ("_id", 1)])
+        .find(query)
+        .sort([("created_at", direction), ("role", -direction), ("_id", direction)])
         .skip(offset)
     )
     docs = await cursor.to_list(length=limit)
+    refs = ("retrieved_chunks", "citations")
+    ids = {row["source_id"] for doc in docs for field in refs for row in doc.get(field, [])}
+    if ids:
+        live = set(await db.sources.distinct("_id", {
+            "_id": {"$in": list(ids)}, "user_id": current_user["_id"],
+            "workspace_id": ses["workspace_id"], "status": "indexed", **unexpired()}))
+        for doc in docs:
+            for field in refs:
+                doc[field] = [row for row in doc.get(field, []) if row["source_id"] in live]
     return [_to_message_out(d) for d in docs]
 
 
@@ -154,14 +179,13 @@ async def delete_session(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, str]:
     db = mongo_manager.db
-    res = await db["chat_sessions"].delete_one(
-        {"_id": session_id, "user_id": current_user["_id"]}
-    )
-    if res.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Session not found.")
-    await db["chat_messages"].delete_many(
-        {"session_id": session_id, "user_id": current_user["_id"]}
-    )
+    async def remove(session):
+        uid = current_user["_id"]
+        res = await db.chat_sessions.delete_one({"_id": session_id, "user_id": uid}, session=session)
+        if not res.deleted_count:
+            raise HTTPException(404, "Session not found.")
+        await db.chat_messages.delete_many({"session_id": session_id, "user_id": uid}, session=session)
+    await transaction(remove)
     return {"status": "deleted", "session_id": session_id}
 
 

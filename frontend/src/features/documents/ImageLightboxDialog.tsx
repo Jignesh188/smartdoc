@@ -12,7 +12,7 @@ interface ImageLightboxDialogProps {
   zoom: number;
   zoomControls: ReactNode;
   onInspect: (sourceId: string, pageNumber: number) => void;
-  onAsk: (text: string) => void;
+  onAsk: (text: string, sourceId?: string) => void;
   onClose: () => void;
 }
 
@@ -44,7 +44,7 @@ export function ImageLightboxDialog({
       </button>
       <button
         onClick={() =>
-          onAsk(`Explain the figure on page ${item.page_number} of ${item.source_title}`)
+          onAsk(`Explain the figure on page ${item.page_number} of ${item.source_title}`, item.source_id)
         }
       >
         Ask about image

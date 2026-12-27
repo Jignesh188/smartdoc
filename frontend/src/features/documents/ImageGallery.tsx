@@ -9,7 +9,7 @@ interface Props {
   galleryGroups: GalleryDocumentGroup[];
   loadingGallery: boolean;
   fetchGallery: () => void;
-  ask: (text: string) => void;
+  ask: (text: string, sourceId?: string) => void;
   onOpen: (item: GalleryImageItem, index: number) => void;
 }
 
@@ -71,7 +71,7 @@ export function ImageGallery({ galleryGroups, loadingGallery, fetchGallery, ask,
                           "Explain the figure on page " +
                             item.page_number +
                             " of " +
-                            g.source_title,
+                            g.source_title, g.source_id,
                         )
                       }
                     >

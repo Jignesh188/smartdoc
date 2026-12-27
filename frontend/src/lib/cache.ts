@@ -80,9 +80,7 @@ export class MemoryLRUCache<T> {
 }
 
 export const CACHE_TTL = {
-  WORKSPACES_MS: 2 * 60 * 1000,
   SESSIONS_MS: 2 * 60 * 1000,
-  MESSAGES_MS: 2 * 60 * 1000,
   SOURCES_MS: 60 * 1000,
   IMAGES_MS: 5 * 60 * 1000,
 } as const;
@@ -91,11 +89,8 @@ export function cacheKey(userId: string | undefined, scope: string, id = ""): st
   return `${userId || "anon"}:${scope}:${id}`;
 }
 
-/** General bounded metadata cache (workspaces, session lists, sources overviews). */
+/** General bounded metadata cache (session lists, sources overviews). */
 export const dataCache = new MemoryLRUCache<unknown>(120, CACHE_TTL.SESSIONS_MS);
-
-/** Bounded conversation message cache (max 20 recently opened conversations). */
-export const messageCache = new MemoryLRUCache<unknown>(20, CACHE_TTL.MESSAGES_MS);
 
 /** Bounded authenticated image object-URL cache (revokes blob URLs on eviction). */
 export const imageCache = new MemoryLRUCache<string>(
@@ -110,7 +105,6 @@ export const imageCache = new MemoryLRUCache<string>(
 
 export function clearAllCache(): void {
   dataCache.clear();
-  messageCache.clear();
   imageCache.clear();
 }
 

@@ -148,3 +148,12 @@ async def run():
             logger.warning("Image recovery deferred (%s)", type(exc).__name__)
             idle_delay = min(120, idle_delay * 2)
         await asyncio.sleep(idle_delay)
+
+async def sweep_loop():
+    from app.services.pdf_storage import sweep
+    while True:
+        try:
+            await sweep()
+        except Exception as exc:
+            logger.warning("Cleanup deferred (%s)", type(exc).__name__)
+        await asyncio.sleep(300)

@@ -53,7 +53,7 @@ export interface PromptBarProps {
   effort?: string;
   onEffortChange?: (effort: string) => void;
   value?: string;
-  onValueChange?: (value: string) => void;
+  onValueChange?: (value: string, sourceId?: string) => void;
   busy?: boolean;
   disabled?: boolean;
   onSend?: (text: string, meta: { attachments: string[]; model?: PromptBarModel; effort: string }) => void;
@@ -289,36 +289,6 @@ declare module '@/components/rb/JellyRadio' {
 }
 declare module '@/components/rb/HoldButton' {
   export default function HoldButton(props: HoldButtonProps): ReactNode;
-}
-
-export interface SwarmCursorProps {
-  children?: ReactNode;
-  count?: number;
-  size?: number;
-  shape?: 'dot' | 'streak' | 'square';
-  color?: string;
-  accentColor?: string;
-  spread?: number;
-  speed?: number;
-  swirl?: number;
-  tail?: number;
-  trail?: number;
-  wander?: number;
-  depth?: number;
-  targets?: string;
-  idle?: 'roam' | 'gather' | 'hide';
-  clickEffect?: 'burst' | 'pulse' | 'none';
-  hideCursor?: boolean;
-  intro?: boolean;
-  enabled?: boolean;
-  lightMode?: boolean;
-  dpr?: number;
-  className?: string;
-  style?: CSSProperties;
-}
-
-declare module '@/components/rb/SwarmCursor' {
-  export default function SwarmCursor(props: SwarmCursorProps): ReactNode;
 }
 
 export interface LatticeLoaderProps {

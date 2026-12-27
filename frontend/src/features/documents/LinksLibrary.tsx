@@ -41,7 +41,7 @@ interface Props {
   sources: SourceItem[];
   deletingId: string | null;
   onRefresh: () => void;
-  onAsk: (text: string) => void;
+  onAsk: (text: string, sourceId?: string) => void;
   onDelete: (source: SourceItem) => void;
   onCopy: (value: string, key: string) => void;
   copied: string;
@@ -153,7 +153,7 @@ export function LinksLibrary({
               <button
                 type="button"
                 className="primary"
-                onClick={() => onAsk(`About ${detail.source_url}, `)}
+                onClick={() => onAsk(`About ${detail.source_url}, `, detail.source_id)}
               >
                 <MessageSquare size={15} />
                 Ask AI
@@ -354,7 +354,7 @@ export function LinksLibrary({
                 <button
                   type="button"
                   className="outlined"
-                  onClick={() => onAsk(`About ${s.source_url || s.title}, `)}
+                  onClick={() => onAsk(`About ${s.source_url || s.title}, `, s.id)}
                 >
                   Ask
                 </button>

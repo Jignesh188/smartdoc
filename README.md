@@ -1,6 +1,6 @@
 # SmartDoc
 
-Next.js, FastAPI, MongoDB and Pinecone power the workspace. Google Gemini describes figures and scans. Google Gemini embeds passages and queries. Groq handles chat. See [PDF ingestion](INGESTION.md) for deployment and migration instructions.
+Next.js, FastAPI, MongoDB and Pinecone power the workspace. Google Gemini describes figures and scans. Google Gemini embeds passages and queries. Groq handles chat. See [Ingestion and shared quotas](#ingestion-and-shared-quotas) for deployment settings.
 
 ## Local development
 
@@ -55,10 +55,42 @@ and defining request and public response models under models. Keep provider call
 in services. The workspace owns navigation and composes feature hooks. Hooks own async state and
 pass data and callbacks to components. Never place provider credentials in NEXT_PUBLIC variables.
 
+## Ingestion and shared quotas
+
+New PDF text and webpage chunks target 1,400 characters with up to 140 characters of overlap. Splits respect document boundaries. These values are characters, not model tokens. Existing vectors stay searchable and need no migration. To tune new imports, set CHUNK_SIZE and CHUNK_OVERLAP in the backend environment and restart. Hosted variables override defaults.
+
+Set FIRECRAWL_API_KEY for webpage ingestion. For shared keys, set EMBEDDING_RPM, VISION_RPM, GROQ_RPM and FIRECRAWL_RPM below the corresponding account limits, allowing room for other applications. Zero disables that extra ceiling. These counters use fixed minute windows shared through Redis with MongoDB fallback. They count requests, including batches, and do not measure token or daily allowances. Keep the existing per-user and IP limits.
+
+Sources become available after vector verification and MongoDB commit. Check the maintenance endpoint with your scheduler using GET /api/v1/sources/maintenance and an Authorization header containing Bearer followed by CRON_SECRET. Keep that secret private. The bundled daily schedule runs bounded cleanup and caption recovery concurrently. A running API also checks for cleanup every five minutes. On suspended deployments monitor overdue jobs and schedule more frequent calls if your plan allows.
+
 ## Verification
 
-Run npm run build and npx tsc --noEmit from frontend. The separate SmartDoc regression archive
-can be extracted over a disposable source copy for automated testing. From frontend run
-node --test pdfUpload.test.cjs. From backend run python -m unittest -v test_uploads.
-The suite uses a disposable local mongod replica set and simulated external providers.
-Set MONGOD to the executable path when mongod is unavailable on PATH.
+From frontend run npm.cmd run build and node node_modules/typescript/bin/tsc --noEmit --incremental false. Run the following offline smoke checks in PowerShell from backend after configuring local settings. They use in-memory data and simulated search providers.
+
+```powershell
+@'
+import asyncio
+from unittest.mock import AsyncMock, patch
+from app.main import app
+from app.models.schemas import ChatQueryRequest
+from app.services import retrieval
+from app.services.chunking import build_multimodal_chunks, get_settings
+from app.services.pdf_parser import ExtractedElement
+
+assert "/api/v1/chat/query" in app.openapi()["paths"]
+table = ExtractedElement("table", 1, "| H |\n|---|\n|" + "x"*30000 + "|")
+chunks = build_multimodal_chunks("sample", "hash", [table], {})
+assert chunks and max(len(c.raw_content) for c in chunks) <= get_settings().CHUNK_SIZE
+req = ChatQueryRequest(workspace_id="ws", question="What was the price?")
+with patch.object(retrieval, "_semantic", AsyncMock(side_effect=TimeoutError())), patch.object(retrieval, "_keywords", AsyncMock(return_value=[])):
+    try:
+        asyncio.run(retrieval.hybrid_search(req, {}, "ns", ["source"]))
+    except retrieval.SearchUnavailable:
+        pass
+    else:
+        raise AssertionError("Search outage reported as a miss")
+print("Offline checks passed")
+'@ | .\.venv\Scripts\python.exe -B -
+```
+
+Before deploying, use a disposable MongoDB replica set and test provider accounts to check concurrent imports, deletion during a response, two-client sign-out after account deletion, source expiry, and scoped search across files with identical titles.

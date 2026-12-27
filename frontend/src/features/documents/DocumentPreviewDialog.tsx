@@ -13,7 +13,7 @@ interface DocumentPreviewDialogProps {
   deletingId: string | null;
   zoomControls: ReactNode;
   renderPreview: (sourceId: string, pageNumber: number) => ReactNode;
-  onAsk: (text: string) => void;
+  onAsk: (text: string, sourceId?: string) => void;
   onDelete: (source: SourceItem) => void;
   onClose: () => void;
 }
@@ -44,7 +44,7 @@ export function DocumentPreviewDialog({
         <button
           className="primary"
           disabled={source.status !== "indexed"}
-          onClick={() => onAsk(`In ${source.title}, `)}
+          onClick={() => onAsk(`In ${source.title}, `, source.id)}
         >
           Ask questions
         </button>

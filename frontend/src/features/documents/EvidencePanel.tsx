@@ -21,7 +21,7 @@ interface EvidencePanelProps {
   loadingPageEvidence: boolean;
   copied: string;
   onCopy: (value: string, key: string) => void;
-  onAsk: (question: string) => void;
+  onAsk: (question: string, sourceId?: string) => void;
   onInspect: (sourceId: string, pageNumber: number) => void;
   onClose: () => void;
 }
@@ -162,7 +162,7 @@ export function EvidencePanel({
                     <button
                       onClick={() =>
                         onAsk(
-                          `Explain the table on page ${item.page_number} of ${item.source_title}`,
+                          `Explain the table on page ${item.page_number} of ${item.source_title}`, chunk.source_id,
                         )
                       }
                     >

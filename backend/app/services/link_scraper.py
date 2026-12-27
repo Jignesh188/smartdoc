@@ -11,7 +11,7 @@ import hashlib
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -26,9 +26,12 @@ from app.core.rate_limit import enforce_rate_limit
 from app.core.vector_store import pinecone_manager
 from app.services.chunking import ChunkRecord, _stable_id, normalize_unicode_nfc
 from app.services.embeddings import embedding_service
-from app.services.pdf_limits import ModelLimit
+from app.services.pdf_limits import provider_budget, ModelLimit
 from app.services.pdf_parser import detect_language_safe
-from app.services.pdf_storage import RETENTION, is_searchable, now, unexpired
+from app.services.pdf_storage import (
+    RETENTION, cleanup, is_searchable, now, remove_source, schedule_cleanup,
+    touch_workspace, transaction, unexpired,
+)
 
 logger = get_logger("link_scraper")
 
@@ -138,6 +141,7 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
 
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0)) as client:
+            await provider_budget("FIRECRAWL", get_settings().FIRECRAWL_RPM)
             response = await client.post(FIRECRAWL_SCRAPE_URL, json=payload, headers=headers)
     except httpx.TimeoutException as exc:
         logger.warning("Firecrawl timeout for url_hash=%s", hashlib.sha256(url.encode()).hexdigest()[:12])
@@ -333,6 +337,13 @@ async def ingest_url_source(
 
     existing = await db.sources.find_one({**owner, "content_hash": content_hash, **unexpired()})
     if existing and is_searchable(existing):
+        key = {**owner, "source_id": existing["_id"]}
+        counts = await asyncio.gather(*(coll.count_documents(key) for coll in
+                                       (db.raw_evidence, db.document_chunks)))
+        if not existing.get("chunk_count") or any(n != existing["chunk_count"] for n in counts):
+            await remove_source(existing["_id"], user_id)
+            existing = None
+    if existing and is_searchable(existing):
         return {
             "source_id": existing["_id"],
             "title": existing.get("title", url),
@@ -346,18 +357,52 @@ async def ingest_url_source(
             "reused": True,
         }
 
+    source_id = f"src_{uuid.uuid4().hex[:16]}"
+    pending = {"_id": source_id, "status": "processing"}
+
+    async def reserve(session):
+        await touch_workspace(owner, session)
+        await db.sources.update_one(
+            {**owner, "content_hash": content_hash, "delete_at": {"$lte": now()}},
+            {"$set": {"content_hash": "expired_" + source_id}}, session=session)
+        await db.sources.insert_one({**owner, **pending, "namespace": namespace,
+            "source_type": "url", "content_hash": content_hash, "created_at": now(),
+            "delete_at": now() + timedelta(minutes=6)}, session=session)
+
+    try:
+        await transaction(reserve)
+    except DuplicateKeyError:
+        raise LinkScrapeError("This webpage is already being indexed. Please retry shortly.") from None
+
+    try:
+        async with asyncio.timeout(245):
+            return await _publish_url(url, owner, namespace, source_id, content_hash, pending)
+    except (Exception, asyncio.CancelledError):
+        async def discard(session):
+            failed = await db.sources.find_one_and_delete(pending, session=session)
+            if failed:
+                await schedule_cleanup(failed, session)
+        await transaction(discard)
+        await cleanup(source_id)
+        raise
+
+
+async def _publish_url(url, owner, namespace, source_id, content_hash, pending):
+    db = mongo_manager.db
+    user_id, workspace_id = owner["user_id"], owner["workspace_id"]
     # Rate limit only when an actual Firecrawl scrape is needed.
     await enforce_rate_limit("link_scrape", user_id, max_requests=5, window_seconds=60)
 
     scraped = await scrape_url_with_firecrawl(url)
-    source_id = f"src_{uuid.uuid4().hex[:16]}"
+
     chunks = await asyncio.to_thread(chunk_scraped_markdown, source_id, content_hash, scraped)
     if not chunks:
         raise LinkScrapeError("No searchable content could be extracted from that webpage.")
 
-    vectors = await _embed_in_parallel([c.text_for_embedding for c in chunks])
-    if len(vectors) != len(chunks):
-        raise LinkScrapeError("Embedding count mismatch while indexing webpage.")
+    texts = list(dict.fromkeys(c.text_for_embedding for c in chunks))
+    embeddings = await _embed_in_parallel(texts)
+    by_text = dict(zip(texts, embeddings, strict=True))
+    vectors = [by_text[c.text_for_embedding] for c in chunks]
 
     created_at = now()
     delete_at = created_at + RETENTION
@@ -463,36 +508,23 @@ async def ingest_url_source(
         )
 
     await asyncio.to_thread(pinecone_manager.ensure_index, len(vectors[0]), upload=True)
-    await pinecone_manager.upsert_vectors(namespace=namespace, vectors=pinecone_records)
+    marked = await db.sources.update_one(pending, {"$set": {"wrote_vectors": True}})
+    if not marked.matched_count:
+        raise LinkScrapeError("Source removed during indexing.")
+    for start in range(0, len(pinecone_records), 64):
+        batch = pinecone_records[start:start+64]
+        await pinecone_manager.upsert_vectors(namespace, batch)
+        if not await pinecone_manager.visible(namespace, batch):
+            raise LinkScrapeError("Could not verify webpage indexing.")
 
-    try:
-        await db.sources.insert_one(source_doc)
-        await db.raw_evidence.insert_many(raw_docs)
-        await db.document_chunks.insert_many(chunk_docs)
-    except DuplicateKeyError:
-        # Concurrent scrape of the same URL won the unique index; remove our duplicate vectors.
-        await pinecone_manager.delete_by_source(namespace, source_id)
-        winner = await db.sources.find_one({**owner, "content_hash": content_hash, **unexpired()})
-        if winner and is_searchable(winner):
-            return {
-                "source_id": winner["_id"],
-                "title": winner.get("title", url),
-                "url": winner.get("source_url", url),
-                "domain": winner.get("domain", scraped.domain),
-                "description": winner.get("description", ""),
-                "chunk_count": winner.get("chunk_count", 0),
-                "table_count": winner.get("table_chunk_count", 0),
-                "link_count": winner.get("link_count", 0),
-                "image_count": winner.get("image_count", 0),
-                "reused": True,
-            }
-        raise LinkScrapeError("This webpage is already being indexed. Please try again shortly.") from None
-    except Exception:
-        # Clean up any partial MongoDB/Pinecone state on failure.
-        for coll in (db.sources, db.raw_evidence, db.document_chunks):
-            await coll.delete_many({"_id": source_id} if coll is db.sources else {"source_id": source_id})
-        await pinecone_manager.delete_by_source(namespace, source_id)
-        raise
+    async def publish(session):
+        await touch_workspace(owner, session)
+        result = await db.sources.replace_one(pending, source_doc, session=session)
+        if not result.matched_count:
+            raise LinkScrapeError("Source removed during indexing.")
+        await db.raw_evidence.insert_many(raw_docs, session=session)
+        await db.document_chunks.insert_many(chunk_docs, session=session)
+    await transaction(publish)
 
     return {
         "source_id": source_id,

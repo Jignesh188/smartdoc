@@ -32,6 +32,14 @@ async def transaction(callback):
         )
 
 
+async def touch_workspace(owner, session):
+    result = await mongo_manager.db.workspaces.update_one(
+        {"_id": owner["workspace_id"], "user_id": owner["user_id"]},
+        {"$inc": {"write_revision": 1}}, session=session)
+    if not result.matched_count:
+        raise HTTPException(404, "Workspace not found.")
+
+
 def unexpired():
     return {"$or": [{"delete_at": {"$exists": False}}, {"delete_at": {"$gt": now()}}]}
 
@@ -43,7 +51,9 @@ async def schedule_cleanup(source, session=None):
                   "user_id": source["user_id"], "workspace_id": source["workspace_id"],
                   "vectors": bool(source.get("caption_jobs") or source.get("skipped_images") or source.get("wrote_vectors") or source.get("status") == "indexed"
                                   or source.get("chunk_count")),
-                  "due": source["caption_due"] if source.get("caption_lease") else now()}},
+                  "due": (source["caption_due"] if source.get("caption_lease") else
+                    source["delete_at"] if source.get("status") == "processing" and source.get("wrote_vectors")
+                    else now())}},
         upsert=True, session=session,
     )
 

@@ -28,8 +28,7 @@
   .brand,
   .profile,
   .rules span,
-  .record strong,
-  .sample strong {
+  .record strong {
     display: flex;
     align-items: center;
     gap: 9px;
@@ -318,47 +317,6 @@
   }
 }
 
-.account {
-  display: grid;
-  grid-template-columns: 5fr 7fr;
-  min-height: 100dvh;
-}
-
-.account aside {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  background: var(--sub);
-  border-right: 1px solid var(--line);
-  padding: clamp(36px, 5vw, 90px);
-  gap: 48px;
-}
-
-.account aside h1 {
-  font-size: clamp(32px, 3.3vw, 54px);
-  letter-spacing: -0.05em;
-  line-height: 1.12;
-}
-
-.account aside p {
-  font-size: 14px;
-}
-
-.account .sample {
-  margin-top: 38px;
-  max-width: 430px;
-}
-
-.sample small {
-  margin-top: 12px;
-  font-family: var(--mono);
-}
-
-.sample blockquote {
-  font-size: 14px;
-}
-
-.account main,
 .waiting {
   display: grid;
   place-items: center;
@@ -368,18 +326,6 @@
 
 .waiting {
   min-height: 100dvh;
-}
-
-.account form {
-  width: min(100%, 420px);
-  display: grid;
-  gap: 20px;
-  animation: enter 0.26s ease-out;
-}
-
-.account form .primary {
-  min-height: 48px;
-  font-size: 15px;
 }
 
 .shell {
@@ -909,18 +855,8 @@ dialog .controls,
 }
 
 @media (max-width: 900px) {
-  .account {
-    display: block;
-    background: white;
-  }
-
-  .account aside,
   .shell .rail {
     display: none;
-  }
-
-  .account main {
-    min-height: 100dvh;
   }
 
   .studio .mobile {
@@ -929,10 +865,6 @@ dialog .controls,
 
   .record .mobile {
     display: inline;
-  }
-
-  .account .brand {
-    margin-bottom: 18px;
   }
 
   .studio .shade {

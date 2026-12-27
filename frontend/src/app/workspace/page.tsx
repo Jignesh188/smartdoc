@@ -175,7 +175,7 @@ export default function WorkspacePage() {
     setIsSidebarOpen(false);
   }, []);
   const {
-    sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadSession, handleNewChat, handleAsk, stopAsking, question, setQuestion,
+    sessionListFailed, fetchSessions, chatSessions, turns, sessionId, loadOlder, loadSession, handleNewChat, handleAsk, stopAsking, question, setQuestion,
     topK, setTopK, asking, historyFailed, loadingMessages, activeLinkUrl, showLinkLattice, linkThinkingLabel, thinkingLabel, thinkingSteps, removeSession, renameSession,
     removeEvidence, getRevision,
   } = useChat(workspace, activeRequest, showChat, user?.id);
@@ -202,9 +202,13 @@ export default function WorkspacePage() {
     }
   }, [question]);
 
+  const previousLast = useRef<string | undefined>(undefined);
   const followAnswer = useRef(true);
   useEffect(() => {
     const last = turns.at(-1);
+    const sameLast = previousLast.current === last?.id;
+    previousLast.current = last?.id;
+    if (sameLast && !last?.streaming && !last?.isLoading) return;
     if (last?.isLoading || (!last?.streaming && !last?.renderKey)) followAnswer.current = true;
     if (!last || !followAnswer.current) return;
     const instant = last.streaming || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -306,7 +310,8 @@ export default function WorkspacePage() {
         )}
       </main>
     );
-  const selected = sources.find((s) => s.id === detail);
+  const pdfs = sources.filter(s => s.source_type !== "url");
+  const selected = pdfs.find((s) => s.id === detail);
   const ev = evidenceViewer?.chunk;
   const matches = chatSessions.filter((s) =>
     s.title.toLowerCase().includes(search?.trim().toLowerCase() || ""),
@@ -321,11 +326,11 @@ export default function WorkspacePage() {
       void fetchSources();
     } else setActiveView(view);
   }
-  function ask(text: string) {
+  function ask(text: string, sourceId?: string) {
     setDetail("");
     setLightboxImage(null);
     navigate("chat");
-    setQuestion(text);
+    setQuestion(text, sourceId);
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
   function inspect(id: string, n = 1) {
@@ -560,6 +565,7 @@ export default function WorkspacePage() {
           <>
             <section className={"thread " + (!turns.length ? "empty" : "")}
               onScroll={({ currentTarget: el }) => {
+                if (el.scrollTop < 80) void loadOlder();
                 followAnswer.current = el.scrollHeight - el.clientHeight - el.scrollTop < 80;
               }}>
               <div className="column">
@@ -580,7 +586,7 @@ export default function WorkspacePage() {
                       base.
                     </p>
                     <div className="chips">
-                      {sources.slice(0, 3).map((s) => (
+                      {pdfs.slice(0, 3).map((s) => (
                         <button
                           className="outlined"
                           key={s.id}
@@ -698,7 +704,7 @@ export default function WorkspacePage() {
         )}
 
         {activeView === "documents" && (
-          <DocumentLibrary sources={sources} usage={usage} uploadButton={uploadButton}
+          <DocumentLibrary sources={pdfs} usage={usage} uploadButton={uploadButton}
             ask={ask} inspect={inspect} deletingId={deletingId}
             onDelete={({ id, title }) => setPendingDelete({ id, title, kind: "document" })} />
         )}
@@ -939,7 +945,7 @@ export default function WorkspacePage() {
           <p>
             {pendingDelete.kind === "conversation"
               ? "All messages in this conversation will be permanently deleted. Your documents will stay in the workspace."
-              : "This PDF and its searchable evidence will be permanently deleted. Your conversations will stay in the workspace."}
+              : "This source and its searchable evidence will be permanently deleted. Your conversations will stay in the workspace."}
           </p>
           {deleteError && <p className="deleteError" role="alert">{deleteError}</p>}
           <div className="deleteActions">

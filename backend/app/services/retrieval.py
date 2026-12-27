@@ -72,7 +72,6 @@ async def hybrid_search(req, owner, namespace, ready):
                 raise dense
             if isinstance(dense, ModelUnavailable):
                 raise ModelError() from None
-        if isinstance(lexical, Exception):
             raise SearchUnavailable("Document search is temporarily unavailable. Please retry.")
         dense = []
     if isinstance(lexical, Exception):
