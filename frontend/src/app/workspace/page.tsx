@@ -33,7 +33,7 @@ import { AuthenticatedImage } from "@/components/AuthenticatedImage";
 import { useWorkspaceSession } from "@/features/session/useWorkspaceSession";
 import { useChat } from "@/features/chat/useChat";
 import { AiText } from "@/features/chat/AiText";
-import { groupSessionsByDate } from "@/features/chat/format";
+import { answerSources, groupSessionsByDate } from "@/features/chat/format";
 import { usePdfUpload } from "@/features/documents/usePdfUpload";
 import { useSources } from "@/features/documents/useSources";
 import { UploadCard } from "@/features/documents/UploadCard";
@@ -605,6 +605,7 @@ export default function WorkspacePage() {
                     const chunks = new Map(
                       (t.retrieved_chunks || []).map((c, i) => [numbers.get(c.parent_id) ?? i + 1, c]),
                     );
+                    const sources = !t.streaming && chunks.size ? answerSources(t.content, chunks) : null;
                     return t.role === "user" ? (
                       <div className="bubble" key={t.id}>
                         {t.content}
@@ -669,20 +670,23 @@ export default function WorkspacePage() {
                                   </button>
                                 ) : null,
                               )}
-                              <div className="chips">
-                                {Array.from(chunks, ([n, c]) => (
-                                  <button
-                                    className="outlined"
-                                    key={c.parent_id}
-                                    title={c.source_title}
-                                    onClick={() => openEvidenceViewer(c, n)}
-                                  >
-                                    <b>{n}</b>
-                                    <span>{c.source_title}</span> p.
-                                    {c.page_number}
-                                  </button>
-                                ))}
-                              </div>
+                              {sources && (
+                                <div className="answerSources">
+                                  <small>{sources.cited ? "Cited sources" : "Related passages"}</small>
+                                  {sources.groups.map((rows) => (
+                                    <div key={rows[0][1].source_id}>
+                                      <strong>{rows[0][1].source_title}</strong>
+                                      {rows.map(([n, c]) => (
+                                        <button key={c.parent_id} onClick={() => openEvidenceViewer(c, n)}>
+                                          <b>{n}</b>
+                                          {!c.source_url && c.page_number && <small>p. {c.page_number}</small>}
+                                          <span dir="auto">{c.content_preview.replace(/\s+/g, " ").trim() || c.kind}</span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                               <button onClick={() => copy(t.content, t.id)}>
                                 {copied === t.id ? <Check /> : <Copy />}
                                 {copied === t.id ? "Copied" : "Copy"}

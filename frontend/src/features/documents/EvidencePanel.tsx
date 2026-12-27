@@ -55,7 +55,7 @@ export function EvidencePanel({
         </button>
       </header>
       <small>
-        Citation [{citationIndex}] · Page {chunk.page_number} ·{" "}
+        Citation [{citationIndex}] · {chunk.source_url ? "Linked source" : `Page ${chunk.page_number}`} ·{" "}
         {chunk.score > 0
           ? `${(chunk.score * 100).toFixed(1)}% similarity`
           : "Keyword match"}
@@ -89,14 +89,14 @@ export function EvidencePanel({
       {tab === "Preview" ? (
         chunk.source_url && /^https?:\/\//i.test(chunk.source_url) ? (
           <div className="card">
-            <p>Webpage sources do not have a PDF page image preview.</p>
+            <p>Open the original link to view this source.</p>
             <a
               className="block"
               href={chunk.source_url}
               target="_blank"
               rel="noopener noreferrer"
             >
-              Open original webpage
+              Open original source
             </a>
           </div>
         ) : (
@@ -162,7 +162,8 @@ export function EvidencePanel({
                     <button
                       onClick={() =>
                         onAsk(
-                          `Explain the table on page ${item.page_number} of ${item.source_title}`, chunk.source_id,
+                          chunk.source_url ? `Explain the table in ${item.source_title}` :
+                            `Explain the table on page ${item.page_number} of ${item.source_title}`, chunk.source_id,
                         )
                       }
                     >

@@ -3,11 +3,12 @@ import type { ChatSessionItem, RetrievedChunk } from "@/types";
 // Preserve code verbatim, including things that look like citations or emphasis.
 export function normalizeAiMarkdown(
   raw: string, citations: ReadonlyMap<number, RetrievedChunk> = new Map(), streaming = false,
+  cited?: Set<number>,
 ): string {
   const code = /(^ *```[^\n]*\n[\s\S]*?(?:^ *```[ \t]*$|(?![\s\S]))|^ *~~~[^\n]*\n[\s\S]*?(?:^ *~~~[ \t]*$|(?![\s\S]))|`+[^`\n]+`+)/gm;
   return raw.split(code).map((part, i, parts) => {
     if (i % 2) return part;
-    let text = normalizeProse(part, citations)
+    let text = normalizeProse(part, citations, cited)
       .replace(/\$([a-zA-Z0-9 ]*)\\times\s*([a-zA-Z0-9 ]*)\$/g, "$1×$2")
       .replace(/(^|\n)[ \t]*--[ \t]+(?=\S)/g, "$1- ")
       // Vision captions often flatten an entire list into one paragraph.
@@ -25,7 +26,7 @@ export function normalizeAiMarkdown(
   }).join("");
 }
 
-function normalizeProse(raw: string, citations: ReadonlyMap<number, RetrievedChunk>): string {
+function normalizeProse(raw: string, citations: ReadonlyMap<number, RetrievedChunk>, cited?: Set<number>): string {
   if (!raw) return "";
   let text = raw
     // Normalize full-width citation brackets like 【1】 or 【1, 3】
@@ -52,12 +53,26 @@ function normalizeProse(raw: string, citations: ReadonlyMap<number, RetrievedChu
     text = text.replace(/\[(\d+)\](?!\()/g, (match, numStr: string) => {
       const n = Number(numStr);
       if (citations.has(n)) {
+        cited?.add(n);
         return `[${n}](#cite-${n})`;
       }
       return match;
     });
   }
   return text;
+}
+
+export function answerSources(text: string, chunks: ReadonlyMap<number, RetrievedChunk>) {
+  const cited = new Set<number>();
+  if (chunks.size) normalizeAiMarkdown(text, chunks, false, cited);
+  const groups = new Map<string, [number, RetrievedChunk][]>();
+  for (const [n, chunk] of chunks) {
+    if (cited.size && !cited.has(n)) continue;
+    const rows = groups.get(chunk.source_id) ?? [];
+    rows.push([n, chunk]);
+    groups.set(chunk.source_id, rows);
+  }
+  return { cited: cited.size > 0, groups: Array.from(groups.values()) };
 }
 
 export function groupSessionsByDate(

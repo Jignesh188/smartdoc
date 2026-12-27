@@ -532,8 +532,43 @@
   margin-bottom: 38px;
 }
 
-.thread article .chips {
+.thread .answerSources {
   margin: 14px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  font-size: 14px;
+}
+
+.answerSources small {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.answerSources strong {
+  display: block;
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+
+.thread .answerSources button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 7px 4px;
+  text-align: start;
+  line-height: 1.6;
+}
+
+.answerSources button b {
+  color: var(--action);
+  min-width: 20px;
+  text-align: center;
+}
+
+.answerSources button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .reading {

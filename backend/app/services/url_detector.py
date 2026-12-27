@@ -31,7 +31,7 @@ def _strip_wrapping_punct(raw: str) -> str:
 def normalize_url(raw_url: str) -> str:
     """Validate syntax and return a canonical http(s) URL without fragments."""
     url = _strip_wrapping_punct(raw_url)
-    if not url or len(url) > MAX_URL_LENGTH:
+    if not url or "\\" in url or len(url) > MAX_URL_LENGTH:
         raise InvalidLinkError("Please provide a valid URL (up to 2,048 characters).")
 
     try:
@@ -88,7 +88,7 @@ def _check_dns_public(hostname: str) -> None:
 
     try:
         infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
+    except (socket.gaierror, UnicodeError) as exc:
         raise InvalidLinkError("Could not resolve that website's domain name.") from exc
 
     if not infos:
@@ -115,20 +115,13 @@ def extract_url_and_question(text: str) -> tuple[str | None, str, int]:
     Returns:
         (raw_first_url_or_none, remaining_question_text, total_urls_found)
     """
-    matches = list(_URL_PATTERN.finditer(text or ""))
+    # A pasted Markdown link can contain the URL twice, as both label and target.
+    text = re.sub(r"\[[^\]\n]*\]\((https?://[^\s]+?)\)(?=\s|$|[.,!?])", r"\1", text or "", flags=re.I)
+    matches = list(_URL_PATTERN.finditer(text))
     if not matches:
-        return None, (text or "").strip(), 0
-
-    first_match = matches[0]
-    first_url = _strip_wrapping_punct(first_match.group(0))
-
-    # Remove the matched URL from the message while keeping surrounding question text.
-    before = text[: first_match.start()]
-    after = text[first_match.start() + len(first_url) :]
-    remainder = f"{before} {after}"
-    # Clean stray leading/trailing punctuation left after URL removal (e.g. ", what is this?").
-    remainder = re.sub(r"\s+", " ", remainder).strip()
-    remainder = re.sub(r"^[,;:\-–—]+\s*", "", remainder).strip()
-    remainder = re.sub(r"\s*[,;:\-–—]+$", "", remainder).strip()
-
-    return first_url, remainder, len(matches)
+        return None, text.strip(), 0
+    remainder = _URL_PATTERN.sub(" ", text)
+    remainder = " ".join(remainder.split()).strip(" ,;:-<>[]()\"'\x60*")
+    if not any(c.isalnum() for c in remainder):
+        remainder = ""
+    return _strip_wrapping_punct(matches[0].group()), remainder, len(matches)

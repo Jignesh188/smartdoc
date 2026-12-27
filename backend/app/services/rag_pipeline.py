@@ -161,6 +161,58 @@ async def _maybe_set_session_title(
     )
 
 
+def _link_overview(source: dict[str, Any], chunks: list[RetrievedChunkOut]) -> str:
+    """Show readable details from the indexed page without another model call."""
+    def plain(text: str) -> str:
+        text = re.sub(r"!\[[^\]]*\]\([^)]+\)", " ", text)
+        text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+        text = re.sub(r"https?://\S+", "", text)
+        return " ".join(text.replace("**", "").split()).strip("#* |->")
+
+    def escape(text: str) -> str:
+        return re.sub(r"([\\\x60*_\[\]<>~|])", r"\\\1", text)
+
+    title = plain(source.get("title") or "") or source["domain"]
+    seen = {title.casefold()}
+    details = []
+    for index, chunk in enumerate(chunks, 1):
+        for line in (chunk.full_content or "").splitlines():
+            if line.count("](") > 2:
+                continue
+            for sentence in re.split(r"(?<=[.!?।。])\s+", plain(line)):
+                if len(sentence) < 45 or sentence.casefold() in seen:
+                    continue
+                if len(sentence) > 320:
+                    sentence = sentence[:320].rsplit(" ", 1)[0] + "…"
+                seen.add(sentence.casefold())
+                details.append(f"{escape(sentence)} [{index}]")
+                if len(details) == 3:
+                    break
+            if len(details) == 3:
+                break
+        if len(details) == 3:
+            break
+    body = "\n\n".join(details) or escape(plain(source.get("description") or "")) or _link_excerpt(chunks)
+    return f"**{escape(title)}**\n\n{body}"
+
+
+def _link_excerpt(chunks: list[RetrievedChunkOut]) -> str:
+    """Quote evidence without rendering embedded Markdown as chat controls."""
+    lines = []
+    for index, chunk in enumerate(chunks[:3], 1):
+        text = re.sub(r"!?\[([^\]]*)\]\([^)]+\)", r"\1", chunk.full_content or "")
+        text = " ".join(text.split()).strip("#* ")
+        if not text:
+            continue
+        if len(text) > 360:
+            text = text[:360].rsplit(" ", 1)[0] + "..."
+        text = re.sub(r"([\\\x60*_\[\]<>~|])", r"\\\1", text)
+        lines.append(f"> {text} [{index}]")
+        if len(text) >= 180:
+            break
+    return "\n\n".join(lines)
+
+
 async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryResponse:
     """Keep JSON clients on the same retrieval and generation path."""
     async for event in stream_rag_query(req, user_id):
@@ -234,7 +286,8 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     # Detect optional webpage link in the chat message (single-page Firecrawl scrape)
     raw_url, clean_question, url_count = extract_url_and_question(req.question)
     scraped_summary: Optional[dict[str, Any]] = None
-    url_only_reply: Optional[str] = None
+    preview = False
+    notes = []
     retrieval_req = req
     if raw_url and not req.source_id:
         normalized_url = await validate_public_url(raw_url)
@@ -244,40 +297,15 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             workspace_id=req.workspace_id,
             namespace=namespace,
         )
-        if not clean_question:
-            status_line = (
-                "This webpage was already indexed in your workspace"
-                if scraped_summary["reused"]
-                else "Scraped and indexed this webpage"
-            )
-            extra_note = (
-                f"\n\n*Note: Only the first link was scraped ({url_count - 1} additional link(s) ignored).*"
-                if url_count > 1
-                else ""
-            )
-            desc_line = (
-                f"\n\n> {scraped_summary['description']}"
-                if scraped_summary.get("description")
-                else ""
-            )
-            url_only_reply = (
-                f"**{status_line}:** [{scraped_summary['title']}]({scraped_summary['url']})"
-                f"{desc_line}\n\n"
-                f"- **Chunks indexed:** {scraped_summary['chunk_count']}"
-                f" ({scraped_summary['table_count']} table chunk(s))\n"
-                f"- **Links extracted:** {scraped_summary['link_count']}\n"
-                f"- **Image references found:** {scraped_summary['image_count']}\n\n"
-                "Ask me anything about this page!"
-                f"{extra_note}"
-            )
-        else:
-            query_with_context = f"{scraped_summary['title']} {scraped_summary['domain']} {clean_question}".strip()
-            retrieval_req = req.model_copy(update={"question": query_with_context})
+        preview = not clean_question
+        notes.extend(scraped_summary.get("warnings", []))
+        if url_count > 1:
+            notes.append("Only the first link was processed.")
+        retrieval_req = req.model_copy(update={"question": clean_question})
 
-    # Fast-path for simple greetings & basic conversational messages (no RAG/embeddings)
-    instant_reply = url_only_reply if url_only_reply is not None else _match_simple_greeting(req.question)
+    instant_reply = None if scraped_summary else _match_simple_greeting(req.question)
     owner = {"workspace_id": req.workspace_id, "user_id": user_id}
-    projection = {"title": 1, "status": 1}
+    projection = {"title": 1, "status": 1, "warnings": 1}
     selected = req.source_id or (scraped_summary["source_id"] if scraped_summary else None)
     scope = {**owner, "status": "indexed", **unexpired()}
     if selected:
@@ -287,7 +315,13 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         if selected not in ready:
             raise ChatResourceNotFound("Selected source is unavailable.")
         ready = [selected]
-    matches = await hybrid_search(retrieval_req, owner, namespace, ready)
+    try:
+        matches = [] if preview else await hybrid_search(retrieval_req, owner, namespace, ready)
+    except ModelLimit:
+        if not scraped_summary:
+            raise
+        matches = []
+        notes.append("Search is rate-limited. Only the opening sections were checked.")
     if selected:
         matches = [hit for hit in matches if hit.get("source_id") == selected]
     if scraped_summary:
@@ -331,7 +365,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     context_blocks: list[str] = []
     images_in_context = 0
 
-    max_context_chars = 24000
+    max_context_chars = 10000 if scraped_summary else 24000
     used_context_chars = 0
     ranked_matches = rerank(retrieval_req.question, matches, raw_by_parent)
     for match in ranked_matches:
@@ -357,7 +391,8 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         image_url = raw.get("image_url")
         score = round(float(match.get("score", 0.0)), 4)
 
-        label = f"[{idx}] Source: {source_title} | Page: {page_number or '?'} | Type: {kind.upper()}"
+        location = "Linked source" if source_url else f"Page: {page_number or '?'}"
+        label = f"[{idx}] Source: {source_title} | {location} | Type: {kind.upper()}"
         block = (
             f"{label}\nImage Visual Description: {raw_text}"
             if kind == "image"
@@ -401,12 +436,19 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             )
         )
 
+        if source_url and not scraped_summary:
+            for warning in allowed[source_id].get("warnings") or []:
+                if warning not in notes:
+                    notes.append(warning)
         context_blocks.append(block)
         used_context_chars += len(block) + 7
 
     # 3. Grounded Generation via Groq (openai/gpt-oss-20b)
     model_used = None
-    if instant_reply:
+    if preview and retrieved_chunks:
+        answer_text = _link_overview(scraped_summary, retrieved_chunks)
+        yield answer_text
+    elif instant_reply:
         answer_text = instant_reply
         yield answer_text
     elif not retrieved_chunks:
@@ -434,15 +476,15 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         user_prompt = (
             "RETRIEVED MULTIMODAL EVIDENCE:\n\n"
             + "\n\n---\n\n".join(context_blocks)
-            + f"\n\nUSER QUESTION:\n{req.question}"
+            + f"\n\nUSER QUESTION:\n{retrieval_req.question}"
         )
 
+        pieces = []
         try:
             await provider_budget("GROQ", get_settings().GROQ_RPM)
             llm = _build_groq_llm()
             logger.info("Generating answer via Groq model=%s", settings.GROQ_MODEL)
             model_used = settings.GROQ_MODEL
-            pieces = []
             async for chunk in llm.astream(
                 [SystemMessage(content=system_prompt), *history_messages, HumanMessage(content=user_prompt)]
             ):
@@ -460,9 +502,22 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         except Exception as exc:
             status_code = getattr(exc, "status_code", None)
             logger.warning("Groq streaming failed (%s status=%s)", type(exc).__name__, status_code)
-            if model_limit(status_code, getattr(exc, "body", None) or exc):
+            if not (isinstance(exc, ModelLimit) or model_limit(status_code, getattr(exc, "body", None) or exc)):
+                raise ModelError(status_code, provider="Groq") from None
+            if not all(chunk.source_url for chunk in retrieved_chunks):
                 raise ModelLimit(status_code, provider="Groq") from None
-            raise ModelError(status_code, provider="Groq") from None
+            fallback = "Answer generation is rate-limited. Here is the source text:\n\n" + _link_excerpt(retrieved_chunks)
+            if pieces:
+                fallback = "\n\nThe answer was interrupted. " + fallback
+            else:
+                model_used = None
+            answer_text = "".join(pieces) + fallback
+            yield fallback
+
+    if notes:
+        notice = "\n\n" + " ".join(notes)
+        answer_text += notice
+        yield notice
 
     latency_ms = int((time.perf_counter() - start_total) * 1000)
     logger.info("RAG query complete | session=%s | latency_ms=%d", session_id, latency_ms)

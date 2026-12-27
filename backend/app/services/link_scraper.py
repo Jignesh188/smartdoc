@@ -1,7 +1,7 @@
 """Async Firecrawl single-page scraper with Markdown-structured LangChain chunking.
 
 Stores zero local files: scraped Markdown, extracted links, image references,
-and metadata are chunked in memory, embedded in parallel, and persisted directly
+and metadata are chunked in memory, embedded in batches, and persisted directly
 to MongoDB Atlas and Pinecone using the existing workspace RAG schema.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from app.core.rate_limit import enforce_rate_limit
 from app.core.vector_store import pinecone_manager
 from app.services.chunking import ChunkRecord, _stable_id, normalize_unicode_nfc
 from app.services.embeddings import embedding_service
-from app.services.pdf_limits import provider_budget, ModelLimit
+from app.services.pdf_limits import provider_budget, ModelLimit, ModelUnavailable
 from app.services.pdf_parser import detect_language_safe
 from app.services.pdf_storage import (
     RETENTION, cleanup, is_searchable, now, remove_source, schedule_cleanup,
@@ -40,8 +40,8 @@ MAX_MARKDOWN_CHARS = 500_000
 MAX_LINKS_STORED = 200
 MAX_IMAGES_STORED = 100
 MAX_CHUNK_LINKS = 50
-_EMBED_CONCURRENCY = 1
-_EMBED_RATE_LIMIT_RETRIES = 3
+MAX_URL_CHUNKS = 512
+PDF_PAGE_LIMIT = 20
 
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
 _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
@@ -63,6 +63,7 @@ class ScrapedPage:
     links: list[str] = field(default_factory=list)
     images: list[str] = field(default_factory=list)
     language: str = "en"
+    warnings: list[str] = field(default_factory=list)
 
 
 def _safe_absolute_url(candidate: str, base_url: str) -> str | None:
@@ -71,8 +72,11 @@ def _safe_absolute_url(candidate: str, base_url: str) -> str | None:
         return None
     if cleaned.startswith(("data:", "javascript:", "mailto:", "tel:", "#")):
         return None
-    absolute = urljoin(base_url, cleaned)
-    parts = urlsplit(absolute)
+    try:
+        absolute = urljoin(base_url, cleaned)
+        parts = urlsplit(absolute)
+    except ValueError:
+        return None
     if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
         return None
     return absolute
@@ -129,10 +133,15 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
         raise LinkScrapeError("Link scraping is not configured (missing FIRECRAWL_API_KEY).")
 
     timeout_seconds = max(5, int(settings.FIRECRAWL_TIMEOUT_SECONDS))
+    pdf = urlsplit(url).path.lower().endswith(".pdf")
+    if pdf:
+        timeout_seconds = max(timeout_seconds, 65)
     payload = {
         "url": url,
-        "formats": ["markdown", "links"],
-        "onlyMainContent": False,
+        "formats": ["markdown"] if pdf else ["markdown", "links"],
+        "onlyMainContent": True,
+        "timeout": (timeout_seconds - 2) * 1000,
+        "parsers": [{"type": "pdf", "mode": "auto", "maxPages": PDF_PAGE_LIMIT}, "image"],
     }
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -143,6 +152,8 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0)) as client:
             await provider_budget("FIRECRAWL", get_settings().FIRECRAWL_RPM)
             response = await client.post(FIRECRAWL_SCRAPE_URL, json=payload, headers=headers)
+    except ModelLimit:
+        raise LinkScrapeError("The shared link reader is busy. Please retry in a minute.") from None
     except httpx.TimeoutException as exc:
         logger.warning("Firecrawl timeout for url_hash=%s", hashlib.sha256(url.encode()).hexdigest()[:12])
         raise LinkScrapeError("Scraping timed out. Please try again or check if the website is reachable.") from exc
@@ -174,16 +185,25 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
     if not isinstance(data, dict):
         raise LinkScrapeError("No webpage content was returned.")
 
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    status_code = str(metadata.get("statusCode", "200"))
+    if status_code.isdigit() and int(status_code) >= 400:
+        raise LinkScrapeError(f"The source returned HTTP {status_code}. Check that the link is public and still available.")
+    warnings = []
+    if pdf or "pdf" in str(metadata.get("contentType", "")).lower():
+        warnings.append(f"Linked PDFs are read up to page {PDF_PAGE_LIMIT}.")
     raw_markdown = data.get("markdown") or ""
     if not isinstance(raw_markdown, str):
         raw_markdown = ""
     markdown = raw_markdown.replace("\x00", "").strip()
     if not markdown:
+        if pdf:
+            raise LinkScrapeError("No readable PDF text was returned. Try uploading the PDF directly.")
         raise LinkScrapeError("No readable Markdown content was found on that webpage.")
     if len(markdown) > MAX_MARKDOWN_CHARS:
         markdown = markdown[:MAX_MARKDOWN_CHARS]
+        warnings.append("Only the first 500,000 characters returned by the reader were processed.")
 
-    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
     parts = urlsplit(url)
     domain = (parts.hostname or url).lower()
     raw_title = str(metadata.get("title") or metadata.get("ogTitle") or "").strip()
@@ -207,6 +227,7 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
         links=links,
         images=images,
         language=language,
+        warnings=warnings,
     )
 
 
@@ -250,6 +271,9 @@ def chunk_scraped_markdown(
             )
             raw_sections.append((section, doc.page_content))
 
+    # Pack heading-heavy pages before splitting to avoid one embedding per tiny heading.
+    if len(raw_sections) > max(32, len(scraped.markdown) // settings.CHUNK_SIZE * 2):
+        raw_sections = [("", scraped.markdown)]
     chunks: list[ChunkRecord] = []
     chunk_idx = 0
     for section, body in raw_sections:
@@ -261,11 +285,14 @@ def chunk_scraped_markdown(
             piece_clean = piece.strip()
             if not piece_clean:
                 continue
+            if chunk_idx >= MAX_URL_CHUNKS:
+                scraped.warnings.append("Only the first part of this long source was indexed.")
+                return chunks
             kind = "table" if _is_markdown_table(piece_clean) else "text"
             extracted_links, _ = _chunk_links_and_images(piece_clean, scraped.url)
-            header_prefix = f"Source: {scraped.title}\nURL: {scraped.url}\n"
+            header_prefix = f"Source: {scraped.title}\n"
             if section:
-                header_prefix += f"Section: {section}\n"
+                header_prefix += f"Section: {section[:200]}\n"
             parent_id = _stable_id(source_id, content_hash, "url", chunk_idx)
             chunks.append(
                 ChunkRecord(
@@ -275,7 +302,7 @@ def chunk_scraped_markdown(
                     chunk_index=chunk_idx,
                     text_for_embedding=header_prefix + piece_clean,
                     raw_content=piece_clean,
-                    language=detect_language_safe(piece_clean) or scraped.language,
+                    language=scraped.language,
                     token_estimate=max(1, len(piece_clean) // 4),
                     extracted_links=extracted_links,
                     section=section,
@@ -286,34 +313,26 @@ def chunk_scraped_markdown(
     return chunks
 
 
-async def _embed_in_parallel(texts: list[str]) -> list[list[float]]:
-    """Embed chunk batches with bounded pacing and retry/backoff on HTTP 429."""
-    batch_size = get_settings().EMBEDDING_BATCH_SIZE
-    batches = [texts[i : i + batch_size] for i in range(0, len(texts), batch_size)]
-    sem = asyncio.Semaphore(_EMBED_CONCURRENCY)
-
-    async def _run_batch(batch: list[str], index: int) -> list[list[float]]:
-        async with sem:
-            if index > 0:
-                await asyncio.sleep(0.5)
-            for attempt in range(_EMBED_RATE_LIMIT_RETRIES + 1):
+async def _embed_url(texts: list[str], deadline: float) -> list[list[float]]:
+    """Keep completed batches and leave time for vector verification and publication."""
+    size = get_settings().EMBEDDING_BATCH_SIZE
+    vectors = []
+    try:
+        async with asyncio.timeout_at(deadline):
+            for start in range(0, len(texts), size):
+                batch = texts[start:start + size]
+                if start:
+                    await asyncio.sleep(0.5)
                 try:
-                    return await embedding_service.embed_passages(batch)
+                    result = await embedding_service.embed_passages(batch)
                 except ModelLimit:
-                    if attempt >= _EMBED_RATE_LIMIT_RETRIES:
-                        raise
-                    wait_seconds = 3.0 * (2 ** attempt)
-                    logger.warning(
-                        "Gemini embedding rate limit on batch %d/%d; retrying in %.0fs",
-                        index + 1, len(batches), wait_seconds,
-                    )
-                    await asyncio.sleep(wait_seconds)
-            raise ModelLimit(429)
-
-    results = await asyncio.gather(*(_run_batch(b, i) for i, b in enumerate(batches)))
-    vectors: list[list[float]] = []
-    for group in results:
-        vectors.extend(group)
+                    await asyncio.sleep(4)
+                    result = await embedding_service.embed_passages(batch)
+                vectors.extend(result)
+    except (ModelLimit, ModelUnavailable, TimeoutError) as exc:
+        if not vectors:
+            raise LinkScrapeError("The link was read, but indexing is temporarily unavailable. Please retry later.") from exc
+        logger.warning("Partial URL embeddings: %d/%d (%s)", len(vectors), len(texts), type(exc).__name__)
     return vectors
 
 
@@ -324,7 +343,7 @@ async def ingest_url_source(
     namespace: str,
 ) -> dict[str, Any]:
     """
-    Scrape (or reuse cached) webpage, chunk Markdown, embed in parallel,
+    Scrape (or reuse cached) webpage, chunk Markdown, embed in batches,
     and persist to MongoDB Atlas and Pinecone.
 
     Returns a summary dict:
@@ -354,6 +373,7 @@ async def ingest_url_source(
             "table_count": existing.get("table_chunk_count", 0),
             "link_count": existing.get("link_count", 0),
             "image_count": existing.get("image_count", 0),
+            "warnings": existing.get("warnings", []),
             "reused": True,
         }
 
@@ -377,19 +397,22 @@ async def ingest_url_source(
     try:
         async with asyncio.timeout(245):
             return await _publish_url(url, owner, namespace, source_id, content_hash, pending)
-    except (Exception, asyncio.CancelledError):
+    except (Exception, asyncio.CancelledError) as exc:
         async def discard(session):
             failed = await db.sources.find_one_and_delete(pending, session=session)
             if failed:
                 await schedule_cleanup(failed, session)
         await transaction(discard)
         await cleanup(source_id)
+        if isinstance(exc, TimeoutError):
+            raise LinkScrapeError("Indexing timed out. Try a shorter page or upload the PDF directly.") from exc
         raise
 
 
 async def _publish_url(url, owner, namespace, source_id, content_hash, pending):
     db = mongo_manager.db
     user_id, workspace_id = owner["user_id"], owner["workspace_id"]
+    deadline = asyncio.get_running_loop().time() + 185
     # Rate limit only when an actual Firecrawl scrape is needed.
     await enforce_rate_limit("link_scrape", user_id, max_requests=5, window_seconds=60)
 
@@ -400,8 +423,12 @@ async def _publish_url(url, owner, namespace, source_id, content_hash, pending):
         raise LinkScrapeError("No searchable content could be extracted from that webpage.")
 
     texts = list(dict.fromkeys(c.text_for_embedding for c in chunks))
-    embeddings = await _embed_in_parallel(texts)
-    by_text = dict(zip(texts, embeddings, strict=True))
+    embeddings = await _embed_url(texts, deadline)
+    by_text = dict(zip(texts[:len(embeddings)], embeddings, strict=True))
+    if len(embeddings) < len(texts):
+        total = len(chunks)
+        chunks = [c for c in chunks if c.text_for_embedding in by_text]
+        scraped.warnings.append(f"Indexing stopped early. Only {len(chunks)} of {total} sections are searchable.")
     vectors = [by_text[c.text_for_embedding] for c in chunks]
 
     created_at = now()
@@ -427,7 +454,7 @@ async def _publish_url(url, owner, namespace, source_id, content_hash, pending):
         "tokens": total_tokens,
         "detected_language": scraped.language,
         "status": "indexed",
-        "warnings": [],
+        "warnings": scraped.warnings,
         "chunk_count": len(chunks),
         "text_chunk_count": text_count,
         "table_chunk_count": table_count,
@@ -536,5 +563,6 @@ async def _publish_url(url, owner, namespace, source_id, content_hash, pending):
         "table_count": table_count,
         "link_count": len(scraped.links),
         "image_count": len(scraped.images),
+        "warnings": scraped.warnings,
         "reused": False,
     }
