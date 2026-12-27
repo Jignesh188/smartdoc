@@ -12,6 +12,7 @@ import {
   Tick02Icon
 } from '@hugeicons/core-free-icons';
 import './PromptBar.css';
+import Dictation from './Dictation';
 
 const ARROW_UP = [12, 4, 19, 11, 12.35, 4.35, 12.35, 20, 11.65, 20, 11.65, 4.35, 5, 11];
 const SQUARE = [12, 6, 18, 6, 18, 12, 18, 18, 6, 18, 6, 12, 6, 6];
@@ -155,6 +156,7 @@ export default function PromptBar({
   onEffortChange,
   value,
   onValueChange,
+  voiceContext,
   busy = false,
   disabled = false,
   onSend,
@@ -307,6 +309,9 @@ export default function PromptBar({
     const max = LINE * maxRows;
     el.style.height = `${Math.max(44, Math.min(el.scrollHeight, max))}px`;
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+    if (el.closest('.prompt-bar__field')?.querySelector('.voice-controls[data-listening]')) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [draft, maxRows, inputRef]);
 
   useEffect(() => {
@@ -746,6 +751,7 @@ export default function PromptBar({
             </button>
           ) : null}
           <span className="prompt-bar__spacer" />
+          <Dictation key={voiceContext} draft={draft} setDraft={setDraft} disabled={disabled || busy} />
           <button
             type="button"
             className="prompt-bar__send"

@@ -1,0 +1,101 @@
+.voice-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.studio .voice-controls button {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  background: transparent;
+  color: var(--pb-ink);
+  border: 0;
+  box-shadow: none;
+  border-radius: 50%;
+  touch-action: none;
+}
+
+.voice-controls[data-listening] {
+  flex: 1;
+}
+
+.studio .voice-controls[data-listening] button {
+  border: 1px solid var(--line);
+}
+
+.voice-stop {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.prompt-bar:has(.voice-controls[data-listening]) {
+  .prompt-bar__menu, .prompt-bar__chips, .prompt-bar__light,
+  .prompt-bar__bar > :not(.voice-controls, .prompt-bar__send) {
+    display: none;
+  }
+
+  .prompt-bar__input:placeholder-shown {
+    display: none;
+  }
+
+  .prompt-bar__input:not(:placeholder-shown) {
+    padding-inline: 10px;
+    margin-top: 6px;
+  }
+
+  .prompt-bar__field {
+    padding: 8px;
+    border-radius: 24px;
+    cursor: default;
+  }
+}
+
+.voice-wave {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  overflow: hidden;
+  height: 26px;
+  color: var(--pb-ink);
+}
+
+.voice-wave i {
+  flex: none;
+  height: 3px;
+  border-radius: 2px;
+  background: currentColor;
+  width: 2px;
+  opacity: .4;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .voice-wave i {
+    animation: dictation-pulse 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes dictation-pulse {
+  0%, 45%, 100% { transform: scaleY(1); }
+  55%, 72% { transform: scaleY(3); }
+  63% { transform: scaleY(6); opacity: .85; }
+}
+
+.dictation-message {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  max-width: 100%;
+  background: var(--surface);
+  padding: 8px 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 14px;
+}

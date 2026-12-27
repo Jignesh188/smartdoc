@@ -43,6 +43,7 @@ export interface PromptBarModel {
 }
 
 export interface PromptBarProps {
+  voiceContext?: string;
   placeholder?: string;
   sources?: PromptBarSource[];
   commands?: PromptBarCommand[];

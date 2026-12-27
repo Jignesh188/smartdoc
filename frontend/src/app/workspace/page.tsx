@@ -425,6 +425,7 @@ export default function WorkspacePage() {
   const composer = (
     <div className="composerArea">
       <PromptBar
+        voiceContext={JSON.stringify([workspace?.id, sessionId])}
         inputRef={textareaRef}
         value={question}
         onValueChange={setQuestion}
