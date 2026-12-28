@@ -1,96 +1,83 @@
 # SmartDoc
 
-Next.js, FastAPI, MongoDB and Pinecone power the workspace. Google Gemini describes figures and scans. Google Gemini embeds passages and queries. Groq handles chat. See [Ingestion and shared quotas](#ingestion-and-shared-quotas) for deployment settings.
+SmartDoc is a workspace for asking questions about PDFs and public web pages. Open a citation to compare an answer with the text, table, or figure that supported it.
+
+## Using SmartDoc
+
+1. Create an account or sign in, then choose a workspace.
+2. Upload a PDF or paste a public link in the chat. Include a question with the link to ask about it immediately.
+3. Choose Quick, Balanced, or Deep to adjust how much evidence the answer can use.
+4. Open a numbered citation to review the passage. For uploaded PDFs, the evidence panel also supports page previews.
+5. Continue in the same conversation for follow-up questions. Start a new conversation to reset the conversational context.
+
+Voice typing is available in supported browsers on HTTPS or localhost. Select the microphone, speak, then stop to edit the transcript before sending. Cancel restores the previous draft. SmartDoc does not save microphone audio. The browser may use an online speech service.
+
+## How answers work
+
+SmartDoc splits source content into searchable passages. It combines keyword matches with semantic similarity, ranks the results, and sends selected evidence to the answer model. Recent conversation turns help interpret follow-ups. The original sources remain the basis for factual answers.
+
+| Component | Role |
+| --- | --- |
+| Next.js, React and TypeScript | Chat, document library and evidence viewer |
+| FastAPI and LangChain | Source processing, conversation context and answer generation |
+| MongoDB and Pinecone | Workspace data, evidence and vector search |
+| Gemini, Groq and Firecrawl | Embeddings and visual descriptions, answer generation and link reading |
+| Redis | Optional caching and shared request counters |
 
 ## Local development
 
-Use Python 3.12, Node.js 22 or later, and MongoDB Atlas or a replica set with transaction support. From a fresh checkout, open two PowerShell terminals. Preserve any existing environment files.
+Use Python 3.12, Node.js 22, npm and a transaction-capable MongoDB deployment. Use separate development resources for the database, vector index and provider accounts.
 
-In the first terminal, prepare the API.
+### Start the API
 
-```powershell
-cd backend
+Run these PowerShell commands from the repository root.
+
+~~~powershell
+Set-Location backend
 py -3.12 -m venv .venv
-.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
-```
+~~~
 
-Set a random JWT_SECRET_KEY of at least 32 characters and a separate random CRON_SECRET. Configure MongoDB, Pinecone, Google Gemini and Groq in backend/.env. Keep the embedding model and index dimension consistent with existing vectors. Then start the API.
+Configure the local environment using the example settings. Generate independent, random signing and maintenance secrets. Configure the database, vector index and model providers. Link imports require Firecrawl. Match the vector dimension to the embedding model.
 
-```powershell
-.\.venv\Scripts\python -m uvicorn app.main:app --reload --reload-dir app --port 8000
-```
+~~~powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --reload-dir app --port 8000
+~~~
 
-In the second terminal, prepare the web app.
+### Start the web app
 
-```powershell
-cd frontend
+Open a second PowerShell terminal at the repository root.
+
+~~~powershell
+Set-Location frontend
 npm.cmd ci
 if (!(Test-Path .env.local)) { Copy-Item .env.example .env.local }
-```
+npm.cmd run dev
+~~~
 
-Keep CRON_SECRET and provider keys on the backend. Run npm run dev from frontend and open http://localhost:3000. Use the same hostname for both services so session cookies work.
+Open [SmartDoc locally](http://localhost:3000). Use the same hostname for both services. Mixing localhost and a numeric loopback address can interfere with session cookies.
 
-## Code map
+### Verify a release
 
-| Location | Responsibility |
-| --- | --- |
-| backend/app/main.py | ASGI startup, CORS, safe request errors |
-| backend/app/api/router.py | Register resource routers once beneath /api/v1 |
-| backend/app/api/routes | Authentication, ownership and HTTP responses for each resource |
-| backend/app/api/pdf_request.py | Raw PDF request, MIME, filename, signature and size validation |
-| backend/app/core | Validated settings, database clients, security, logging and rate limiting |
-| backend/app/models | Request and response types and collection names |
-| backend/app/services | PDF parsing, captioning, chunking, embedding, indexing, storage and hybrid retrieval |
-| frontend/src/app | Next.js routes, branding, styles and workspace composition |
-| frontend/src/features/session | Profile, workspace selection, cookie refresh and logout |
-| frontend/src/features/chat | Chat state, history and message rendering helpers |
-| frontend/src/features/documents | Upload state, source list, evidence, gallery, library and status components |
-| frontend/src/features/workspace | Deletion state and preferences panel |
-| frontend/src/components | Reusable accessible dialogs and authenticated media |
-| frontend/src/config, lib, types | Browser settings, shared API clients and TypeScript contracts |
+Run these commands in the frontend directory with the development server stopped.
 
-Add an API resource by declaring its router under api/routes, registering it in api/router.py,
-and defining request and public response models under models. Keep provider calls and persistence
-in services. The workspace owns navigation and composes feature hooks. Hooks own async state and
-pass data and callbacks to components. Never place provider credentials in NEXT_PUBLIC variables.
+~~~powershell
+node node_modules/typescript/bin/tsc --noEmit --incremental false
+npm.cmd run build
+npm.cmd start
+~~~
 
-## Ingestion and shared quotas
+Check registration, sign-in, sign-out, workspace switching and conversation restoration with test accounts. Use a non-sensitive PDF and a public page to verify indexing, citations and follow-ups. Test on a narrow screen and with microphone permission denied.
 
-New PDF text and webpage chunks target 1,400 characters with up to 140 characters of overlap. Splits respect document boundaries. These values are characters, not model tokens. Existing vectors stay searchable and need no migration. To tune new imports, set CHUNK_SIZE and CHUNK_OVERLAP in the backend environment and restart. Hosted variables override defaults.
+## Limits and operations
 
-Set FIRECRAWL_API_KEY for webpage ingestion. For shared keys, set EMBEDDING_RPM, VISION_RPM, GROQ_RPM and FIRECRAWL_RPM below the corresponding account limits, allowing room for other applications. Zero disables that extra ceiling. These counters use fixed minute windows shared through Redis with MongoDB fallback. They count requests, including batches, and do not measure token or daily allowances. Keep the existing per-user and IP limits.
+- Sources have a limited lifetime. Retain your original documents.
+- Linked PDFs are processed up to 20 pages. Long sources or provider limits can result in partial indexing. Check the coverage notice before relying on an answer.
+- Scans and custom PDF fonts can produce incomplete text. Check the original page when a preview is unreadable.
+- Configure shared request budgets below provider allowances. Monitor token, page and daily usage separately. Verify scheduled cleanup and caption recovery on hosted deployments.
+- Keep credentials in private environment settings. Only browser-safe configuration belongs in public variables. Use HTTPS for hosted environments and avoid committing local configuration or customer documents.
 
-Sources become available after vector verification and MongoDB commit. Check the maintenance endpoint with your scheduler using GET /api/v1/sources/maintenance and an Authorization header containing Bearer followed by CRON_SECRET. Keep that secret private. The bundled daily schedule runs bounded cleanup and caption recovery concurrently. A running API also checks for cleanup every five minutes. On suspended deployments monitor overdue jobs and schedule more frequent calls if your plan allows.
+## Author
 
-## Verification
-
-From frontend run npm.cmd run build and node node_modules/typescript/bin/tsc --noEmit --incremental false. Run the following offline smoke checks in PowerShell from backend after configuring local settings. They use in-memory data and simulated search providers.
-
-```powershell
-@'
-import asyncio
-from unittest.mock import AsyncMock, patch
-from app.main import app
-from app.models.schemas import ChatQueryRequest
-from app.services import retrieval
-from app.services.chunking import build_multimodal_chunks, get_settings
-from app.services.pdf_parser import ExtractedElement
-
-assert "/api/v1/chat/query" in app.openapi()["paths"]
-table = ExtractedElement("table", 1, "| H |\n|---|\n|" + "x"*30000 + "|")
-chunks = build_multimodal_chunks("sample", "hash", [table], {})
-assert chunks and max(len(c.raw_content) for c in chunks) <= get_settings().CHUNK_SIZE
-req = ChatQueryRequest(workspace_id="ws", question="What was the price?")
-with patch.object(retrieval, "_semantic", AsyncMock(side_effect=TimeoutError())), patch.object(retrieval, "_keywords", AsyncMock(return_value=[])):
-    try:
-        asyncio.run(retrieval.hybrid_search(req, {}, "ns", ["source"]))
-    except retrieval.SearchUnavailable:
-        pass
-    else:
-        raise AssertionError("Search outage reported as a miss")
-print("Offline checks passed")
-'@ | .\.venv\Scripts\python.exe -B -
-```
-
-Before deploying, use a disposable MongoDB replica set and test provider accounts to check concurrent imports, deletion during a response, two-client sign-out after account deletion, source expiry, and scoped search across files with identical titles.
+Jignesh Prajapati · [Portfolio](http://jignesh-prajapati.web.app/) · [GitHub](https://github.com/Jignesh188) · [LinkedIn](https://www.linkedin.com/in/jignesh-prajapati-865719258)

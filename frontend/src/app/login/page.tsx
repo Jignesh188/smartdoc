@@ -49,6 +49,7 @@ export default function LoginPage() {
     }
 
     setLoading(true);
+    router.prefetch("/workspace");
     try {
       const res = await fetch(`${getApiUrl()}/api/v1/auth/login`, {
         method: "POST",

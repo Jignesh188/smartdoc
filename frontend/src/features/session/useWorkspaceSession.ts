@@ -40,13 +40,10 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
       throw new Error(typeof body?.detail === "string" ? body.detail : "Could not create workspace.");
     }
     const created: WorkspaceItem = await res.json();
-    setWorkspaces((prev) => {
-      const next = [...prev, created];
-      return next;
-    });
+    setWorkspaces((prev) => [...prev, created]);
     selectWorkspace(created);
     return created;
-  }, [selectWorkspace, user?.id]);
+  }, [selectWorkspace]);
 
   const deleteWorkspace = useCallback(async (id: string): Promise<void> => {
     const res = await authFetch(`${getApiUrl()}/api/v1/workspaces/${encodeURIComponent(id)}`, {
@@ -109,20 +106,22 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     window.addEventListener("smartdoc-session-ended", endSession);
     const init = async () => {
       try {
-        const me = await authFetch(`${getApiUrl()}/api/v1/auth/session?profile=true`, { signal });
+        const me = await authFetch(`${getApiUrl()}/api/v1/auth/session?profile=true&workspaces=true`, { signal });
         if (!me.ok) throw new Error();
         const session = await me.json();
         if (signal.aborted) return;
         if (!session.authenticated) return endSession();
         const profile: UserProfile = session.user;
-        const list: WorkspaceItem[] = [];
-        for (let offset = 0; !signal.aborted; offset += 100) {
-          const ws = await authFetch(`${getApiUrl()}/api/v1/workspaces?limit=100&offset=${offset}`, { signal });
+        const list: WorkspaceItem[] = session.workspaces ?? [];
+        // Older API versions return only the profile.
+        let more = !session.workspaces || list.length === 100;
+        while (more && !signal.aborted) {
+          const ws = await authFetch(`${getApiUrl()}/api/v1/workspaces?limit=100&offset=${list.length}`, { signal });
           if (ws.status === 401 || ws.status === 403) return;
           if (!ws.ok) throw new Error();
           const page: WorkspaceItem[] = await ws.json();
           list.push(...page);
-          if (page.length < 100) break;
+          more = page.length === 100;
         }
         if (!signal.aborted) {
           setUser(profile);

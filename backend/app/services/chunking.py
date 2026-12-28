@@ -5,7 +5,6 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.core.config import get_settings
 from app.services.pdf_parser import ExtractedElement, detect_language_safe
@@ -56,6 +55,8 @@ def build_multimodal_chunks(
     link-aware, multilingual ChunkRecords with deterministic parent_id keys.
     """
     settings = get_settings()
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=settings.CHUNK_SIZE,
         chunk_overlap=settings.CHUNK_OVERLAP,

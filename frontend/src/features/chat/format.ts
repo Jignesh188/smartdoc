@@ -1,4 +1,4 @@
-import type { ChatSessionItem, RetrievedChunk } from "@/types";
+import type { ChatSessionItem, ChatTurn, RetrievedChunk } from "@/types";
 
 // Preserve code verbatim, including things that look like citations or emphasis.
 export function normalizeAiMarkdown(
@@ -62,7 +62,36 @@ function normalizeProse(raw: string, citations: ReadonlyMap<number, RetrievedChu
   return text;
 }
 
-export function answerSources(text: string, chunks: ReadonlyMap<number, RetrievedChunk>) {
+export function passagePreview(chunk: RetrievedChunk): string {
+  const text = chunk.content_preview
+    .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/^\s*(?:#{1,6}|>|[-*+])\s+/gm, "")
+    .replace(/(\*\*|__|~~|\x60+|\|)/g, " ")
+    .replace(/\s+/g, " ").trim();
+  if (!text || /[\p{Cc}\p{Co}\uFFFD\u25A1\u2612]/u.test(text)) {
+    return chunk.kind === "table" ? "View table" : chunk.kind === "image" ? "View figure" : "View original passage";
+  }
+  return text;
+}
+
+function prepareTurn(turn: ChatTurn) {
+  const numbers = new Map(turn.citations?.map(c => [c.parent_id, c.index]));
+  const chunks = new Map((turn.retrieved_chunks ?? []).map((c, i) => [numbers.get(c.parent_id) ?? i + 1, c]));
+  const sources = !turn.streaming && chunks.size ? answerSources(turn.content, chunks) : null;
+  return { chunks, sources };
+}
+
+// Edits and source removal replace turns. Discarded conversations can be collected.
+const prepared = new WeakMap<ChatTurn, ReturnType<typeof prepareTurn>>();
+export function turnEvidence(turn: ChatTurn) {
+  const cached = prepared.get(turn);
+  if (cached) return cached;
+  const result = prepareTurn(turn);
+  if (!turn.streaming) prepared.set(turn, result);
+  return result;
+}
+
+function answerSources(text: string, chunks: ReadonlyMap<number, RetrievedChunk>) {
   const cited = new Set<number>();
   if (chunks.size) normalizeAiMarkdown(text, chunks, false, cited);
   const groups = new Map<string, [number, RetrievedChunk][]>();

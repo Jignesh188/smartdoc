@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Optional, AsyncIterator
+from typing import TYPE_CHECKING, Any, Optional, AsyncIterator
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_groq import ChatGroq
+
+if TYPE_CHECKING:
+    from langchain_groq import ChatGroq
 
 from app.core.config import get_settings
 from app.core.database import mongo_manager
@@ -19,11 +22,11 @@ from app.models.schemas import (
     CitationOut,
     RetrievedChunkOut,
 )
-from app.services.link_scraper import LinkScrapeError, ingest_url_source
+from app.services.link_scraper import ingest_url_source
 from app.services.pdf_limits import provider_budget, ModelError, ModelLimit, model_limit
 from app.services.retrieval import hybrid_search, rerank
 from app.services.pdf_storage import unexpired, is_searchable, transaction, touch_workspace
-from app.services.url_detector import InvalidLinkError, extract_url_and_question, validate_public_url
+from app.services.url_detector import extract_url_and_question, validate_public_url
 
 logger = get_logger("rag_pipeline")
 
@@ -33,6 +36,8 @@ class ChatResourceNotFound(ValueError):
 
 
 def _build_groq_llm(max_tokens: int = 2048, timeout: float = 30.0) -> ChatGroq:
+    from langchain_groq import ChatGroq
+
     settings = get_settings()
     if not settings.GROQ_API_KEY:
         raise RuntimeError("GROQ_API_KEY is not configured in backend/.env")
@@ -142,7 +147,7 @@ async def _maybe_set_session_title(
 
     msgs = await (
         db["chat_messages"]
-        .find({"session_id": session_id, "user_id": user_id})
+        .find({"session_id": session_id, "user_id": user_id}, {"role": 1, "content": 1})
         .sort("created_at", 1)
         .to_list(length=8)
     )
@@ -221,6 +226,39 @@ async def execute_rag_query(req: ChatQueryRequest, user_id: str) -> ChatQueryRes
     raise RuntimeError("Missing final chat response")
 
 
+async def _recent_history(user_id: str, workspace_id: str, session_id: str):
+    """Load at most three complete turns without attachments or old evidence."""
+    docs = await (
+        mongo_manager.db.chat_messages.find(
+            {"user_id": user_id, "workspace_id": workspace_id, "session_id": session_id},
+            {"_id": 0, "role": 1, "content": 1},
+        )
+        .sort([("created_at", -1), ("role", 1), ("_id", -1)])
+        .limit(6)
+        .to_list(length=6)
+    )
+    history = []
+    remaining = 6000
+    reply = None
+    for doc in docs:
+        text = doc.get("content")
+        if not isinstance(text, str) or not text.strip():
+            reply = None
+            continue
+        if doc.get("role") == "assistant":
+            reply = text.strip()[:1500]
+        elif doc.get("role") == "user" and reply:
+            question = text.strip()[:1500]
+            if len(question) + len(reply) > remaining:
+                break
+            history[:0] = [HumanMessage(content=question), AIMessage(content=reply)]
+            remaining -= len(question) + len(reply)
+            reply = None
+        else:
+            reply = None
+    return history
+
+
 async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator[str | ChatQueryResponse]:
     """Yield answer fragments and then the canonical persisted response."""
     start_total = time.perf_counter()
@@ -237,34 +275,6 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         user_id,
         req.session_id,
     )
-
-    # Fetch recent conversation history only for existing sessions so new chats
-    # avoid an unnecessary round-trip to MongoDB.
-    history_docs = []
-    if req.session_id:
-        history_docs = await (
-            db["chat_messages"]
-            .find({"session_id": session_id, "user_id": user_id})
-            .sort([("created_at", -1), ("role", 1), ("_id", -1)])
-            .limit(6)
-            .to_list(length=6)
-        )
-        history_docs.reverse()
-    history_messages: list[AIMessage | HumanMessage] = []
-    history_budget = 6000
-    for msg in reversed(history_docs):
-        content = str(msg.get("content", "")).strip()
-        if not content or history_budget <= 0:
-            continue
-        limit = min(1500, history_budget)
-        if len(content) > limit:
-            content = content[:limit].rstrip() + "..."
-        history_budget -= len(content)
-        if msg.get("role") == "user":
-            history_messages.append(HumanMessage(content=content))
-        elif msg.get("role") == "assistant":
-            history_messages.append(AIMessage(content=content))
-    history_messages.reverse()
 
     now = datetime.now(timezone.utc)
     user_msg_id = f"msg_{uuid.uuid4().hex[:16]}"
@@ -310,7 +320,16 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
     scope = {**owner, "status": "indexed", **unexpired()}
     if selected:
         scope["_id"] = selected
-    ready = [] if instant_reply else await db.sources.distinct("_id", scope)
+    history_messages = []
+    if instant_reply:
+        ready = []
+    elif req.session_id and not preview:
+        ready, history_messages = await asyncio.gather(
+            db.sources.distinct("_id", scope),
+            _recent_history(user_id, req.workspace_id, session_id),
+        )
+    else:
+        ready = await db.sources.distinct("_id", scope)
     if selected and not instant_reply:
         if selected not in ready:
             raise ChatResourceNotFound("Selected source is unavailable.")
@@ -482,7 +501,7 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         pieces = []
         try:
             await provider_budget("GROQ", get_settings().GROQ_RPM)
-            llm = _build_groq_llm()
+            llm = await asyncio.to_thread(_build_groq_llm)
             logger.info("Generating answer via Groq model=%s", settings.GROQ_MODEL)
             model_used = settings.GROQ_MODEL
             async for chunk in llm.astream(
@@ -539,11 +558,13 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
         "created_at": asst_now,
     }
     # Do not create empty sessions for failed or interrupted generations.
+    initial_title = _derive_session_title(req.question)
+
     async def persist(session):
         await touch_workspace(owner, session)
         if not req.session_id:
             await db.chat_sessions.insert_one({
-                "_id": session_id, **owner, "title": "New conversation", "title_generated": False,
+                "_id": session_id, **owner, "title": initial_title, "title_generated": initial_title != "New conversation",
                 "response_language": "auto", "created_at": now, "updated_at": asst_now,
             }, session=session)
         else:
@@ -598,7 +619,8 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
                     },
                 },
             )
-    await _maybe_set_session_title(session_id=session_id, user_id=user_id, updated_at=asst_now)
+    if req.session_id:
+        await _maybe_set_session_title(session_id=session_id, user_id=user_id, updated_at=asst_now)
 
     user_out = ChatMessageOut(
         id=user_msg_id,

@@ -67,20 +67,26 @@ async def register(payload: RegisterRequest, request: Request, response: Respons
     # Publish the account last so a provisioning failure cannot block a retry.
     # The unique email index decides concurrent registrations.
     try:
-        await db[Collections.WORKSPACES].insert_one(
-            {
-                "_id": ws_id,
-                "user_id": user_id,
-                "name": "My Workspace",
-                "description": "Personal multimodal PDF knowledge base",
-                "pinecone_namespace": ws_id,
-                "is_default": True,
-                "created_at": now,
-                "updated_at": now,
-            }
+        # Wait for both writes before cleanup so neither can finish after a rollback.
+        workspace_result, token = await asyncio.gather(
+            db[Collections.WORKSPACES].insert_one(
+                {
+                    "_id": ws_id,
+                    "user_id": user_id,
+                    "name": "My Workspace",
+                    "description": "Personal multimodal PDF knowledge base",
+                    "pinecone_namespace": ws_id,
+                    "is_default": True,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            ),
+            create_auth_session(user_id=user_id, email=payload.email),
+            return_exceptions=True,
         )
-
-        token = await create_auth_session(user_id=user_id, email=payload.email)
+        for result in (workspace_result, token):
+            if isinstance(result, BaseException):
+                raise result
         await db[Collections.USERS].insert_one(user_doc)
     except Exception as exc:
         await db[Collections.AUTH_SESSIONS].delete_many({"user_id": user_id})
@@ -157,7 +163,7 @@ async def logout(
 
 
 @router.get("/session")
-async def session_status(request: Request, profile: bool = False) -> dict[str, Any]:
+async def session_status(request: Request, profile: bool = False, workspaces: bool = False) -> dict[str, Any]:
     """The public landing page supports both visitors and signed-in users."""
     try:
         user = await get_current_user(request)
@@ -166,7 +172,11 @@ async def session_status(request: Request, profile: bool = False) -> dict[str, A
             raise
         return {"authenticated": False}
     if profile:
-        return {"authenticated": True, "user": _to_user_out(user)}
+        result = {"authenticated": True, "user": _to_user_out(user)}
+        if workspaces:
+            from app.api.routes.workspaces import list_workspaces
+            result["workspaces"] = await list_workspaces(limit=100, offset=0, current_user=user)
+        return result
     return {"authenticated": True}
 
 

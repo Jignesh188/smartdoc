@@ -127,7 +127,13 @@ export default function LandingPage() {
         </section>
       </main>
       <footer>
-        <div className="measure"><span>© smartdoc</span><PolicyLinks /></div>
+        <div className="measure">
+          <span>© smartdoc</span>
+          <a href="https://www.linkedin.com/in/jignesh-prajapati-865719258" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+          <a href="https://github.com/Jignesh188" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="http://jignesh-prajapati.web.app/" target="_blank" rel="noopener noreferrer">Portfolio</a>
+          <PolicyLinks />
+        </div>
         <div className="signature" aria-hidden="true">SMARTDOC</div>
       </footer>
     </div>

@@ -57,6 +57,7 @@ export default function RegisterPage() {
       return;
     }
     setLoading(true);
+    router.prefetch("/workspace");
     try {
       const res = await fetch(`${getApiUrl()}/api/v1/auth/register`, {
         method: "POST",

@@ -561,14 +561,21 @@
 
 .answerSources button b {
   color: var(--action);
-  min-width: 20px;
+  background: var(--sub);
+  border-radius: 6px;
+  min-width: 24px;
+  line-height: 24px;
+  font-size: 13px;
   text-align: center;
 }
 
 .answerSources button span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  min-width: 0;
+  overflow-wrap: anywhere;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .reading {

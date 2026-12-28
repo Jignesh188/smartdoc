@@ -11,12 +11,11 @@ import hashlib
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, timedelta
+from datetime import timedelta
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 from pymongo.errors import DuplicateKeyError
 
 from app.core.config import get_settings
@@ -242,6 +241,8 @@ def chunk_scraped_markdown(
 ) -> list[ChunkRecord]:
     """Split scraped Markdown using LangChain MarkdownHeaderTextSplitter + RecursiveCharacterTextSplitter."""
     settings = get_settings()
+    from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+
     md_splitter = MarkdownHeaderTextSplitter(
         headers_to_split_on=[
             ("#", "h1"),

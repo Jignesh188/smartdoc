@@ -32,14 +32,14 @@ import { ToastStack, type ToastItem } from "@/components/ToastStack";
 import { AuthenticatedImage } from "@/components/AuthenticatedImage";
 import { useWorkspaceSession } from "@/features/session/useWorkspaceSession";
 import { useChat } from "@/features/chat/useChat";
-import { AiText } from "@/features/chat/AiText";
-import { answerSources, groupSessionsByDate } from "@/features/chat/format";
+import { turnEvidence, passagePreview, groupSessionsByDate } from "@/features/chat/format";
 import { usePdfUpload } from "@/features/documents/usePdfUpload";
 import { useSources } from "@/features/documents/useSources";
 import { UploadCard } from "@/features/documents/UploadCard";
 import { useEvidence } from "@/features/documents/useEvidence";
 import type { GalleryImageItem } from "@/types";
 
+const AiText = dynamic(() => import("@/features/chat/AiText").then(m => m.AiText));
 const DocumentLibrary = dynamic(
   () => import("@/features/documents/DocumentLibrary").then((m) => m.DocumentLibrary),
   { ssr: false },
@@ -601,12 +601,7 @@ export default function WorkspacePage() {
                   </div>
                 ) : (
                   turns.map((t) => {
-                    // Removing a PDF leaves gaps in the original citation numbers.
-                    const numbers = new Map(t.citations?.map((c) => [c.parent_id, c.index]));
-                    const chunks = new Map(
-                      (t.retrieved_chunks || []).map((c, i) => [numbers.get(c.parent_id) ?? i + 1, c]),
-                    );
-                    const sources = !t.streaming && chunks.size ? answerSources(t.content, chunks) : null;
+                    const { chunks, sources } = turnEvidence(t);
                     return t.role === "user" ? (
                       <div className="bubble" key={t.id}>
                         {t.content}
@@ -681,7 +676,7 @@ export default function WorkspacePage() {
                                         <button key={c.parent_id} onClick={() => openEvidenceViewer(c, n)}>
                                           <b>{n}</b>
                                           {!c.source_url && c.page_number && <small>p. {c.page_number}</small>}
-                                          <span dir="auto">{c.content_preview.replace(/\s+/g, " ").trim() || c.kind}</span>
+                                          <span dir="auto">{passagePreview(c)}</span>
                                         </button>
                                       ))}
                                     </div>

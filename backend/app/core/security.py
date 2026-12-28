@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -162,11 +163,13 @@ async def get_current_user(request: Request) -> dict[str, Any]:
         db = await mongo_manager.connect()
     except PyMongoError:
         raise HTTPException(503, "Session verification unavailable. Please retry.") from None
-    session_doc = await db[Collections.AUTH_SESSIONS].find_one(
-        {
-            "_id": jti, "user_id": user_id, "revoked": False,
-            "expires_at": {"$gt": datetime.now(timezone.utc)},
-        }
+    session_doc, user = await asyncio.gather(
+        db[Collections.AUTH_SESSIONS].find_one(
+            {"_id": jti, "user_id": user_id, "revoked": False,
+             "expires_at": {"$gt": datetime.now(timezone.utc)}},
+            {"_id": 1},
+        ),
+        db[Collections.USERS].find_one({"_id": user_id}, {"password_hash": 0}),
     )
     if not session_doc:
         raise HTTPException(
@@ -174,7 +177,6 @@ async def get_current_user(request: Request) -> dict[str, Any]:
             detail="Session has expired or been signed out.",
         )
 
-    user = await db[Collections.USERS].find_one({"_id": user_id})
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
