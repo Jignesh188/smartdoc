@@ -71,9 +71,9 @@ export function DocumentLibrary({
               drift={0.45}
               folderColor="#C23101"
               frontColor="#F43E01"
-              paperColor="#FAFAF8"
-              itemColor="#FAFAF8"
-              itemTextColor="#302B28"
+              paperColor="var(--surface)"
+              itemColor="var(--surface)"
+              itemTextColor="var(--ink)"
               labelColor="#FAFAF8"
               width={182}
               height={126}
@@ -91,10 +91,10 @@ export function DocumentLibrary({
           value={filter}
           onChange={(val) => setFilter(val)}
           size="sm"
-          chipColor="#ECECE5"
-          activeColor="#302B28"
-          textColor="#302B28"
-          activeTextColor="#FAFAF8"
+          chipColor="var(--sub)"
+          activeColor="var(--chip-active)"
+          textColor="var(--ink)"
+          activeTextColor="var(--chip-active-text)"
           swell={0.12}
           barge={3}
         />

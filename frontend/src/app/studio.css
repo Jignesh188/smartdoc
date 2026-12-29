@@ -1,5 +1,7 @@
 .studio {
   --orange: var(--accent);
+  --chip-active: var(--ink);
+  --chip-active-text: #FAFAF8;
   --action: var(--accent-text);
   background: var(--paper);
   color: var(--ink);
@@ -68,7 +70,7 @@
 
   & button.primary {
     background: var(--action);
-    color: var(--surface);
+    color: #FAFAF8;
     padding: 11px 17px;
   }
 
@@ -76,8 +78,13 @@
     background: #a82a00;
   }
 
-  & button.chosen,
-  .cite {
+  & button.chosen {
+    background: transparent;
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  & .cite {
     background: var(--soft);
     color: var(--action);
   }
@@ -169,7 +176,7 @@
   dialog {
     border: 1px solid var(--line);
     border-radius: 15px;
-    background: white;
+    background: var(--surface);
     box-shadow: 0 2px 5px #302b2806;
     padding: 22px;
   }
@@ -205,7 +212,7 @@
   & input:not([hidden]),
   select {
     display: block;
-    background: white;
+    background: var(--surface);
     padding: 12px 14px;
     border: 1px solid #d6d5cf;
     border-radius: 11px;
@@ -321,7 +328,7 @@
   display: grid;
   place-items: center;
   padding: 40px 24px;
-  background: white;
+  background: var(--surface);
 }
 
 .waiting {
@@ -779,7 +786,7 @@
 .shell .evidence {
   width: min(40vw, 510px);
   flex: none;
-  background: white;
+  background: var(--surface);
   border-left: 1px solid var(--line);
   padding: 20px;
 }
@@ -934,7 +941,7 @@ dialog .controls,
   }
 
   .tabs {
-    background: white;
+    background: var(--surface);
     border-top: 1px solid var(--line);
     justify-content: space-evenly;
     padding: 5px 0 max(5px, env(safe-area-inset-bottom));
@@ -963,7 +970,7 @@ dialog .controls,
   .evidence header {
     position: sticky;
     top: -16px;
-    background: white;
+    background: var(--surface);
     z-index: 1;
   }
 
@@ -1268,7 +1275,7 @@ dialog .controls,
   margin: 14px 0;
   padding: 12px;
   border: 1px solid var(--line);
-  background: white;
+  background: var(--surface);
   text-align: left;
   color: var(--muted);
   font-size: 13px;
@@ -1410,14 +1417,14 @@ dialog .controls,
   padding: 24px 0;
 }
 
-/* Settings Form 8 — theme previews, density, and text size controls */
+/* Workspace settings */
 .settingsForm8 .sf8-head {
   margin-bottom: 18px;
 }
 
 .settingsForm8 .sf8-card {
   margin: 16px 0;
-  transition: padding 0.18s ease;
+  padding: 20px;
 }
 
 .sf8-section-head {
@@ -1438,105 +1445,24 @@ dialog .controls,
 
 .studio .sf8-theme {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  align-items: center;
   gap: 10px;
-  padding: 10px;
-  border-radius: 13px;
+  padding: 12px;
+  cursor: pointer;
+  border-radius: 10px;
   border: 1px solid var(--line);
-  background: var(--paper);
-  text-align: left;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
 }
 
-.studio .sf8-theme:hover {
-  background: var(--surface);
+.studio .sf8-theme:has(:checked) {
   border-color: var(--ink);
 }
 
-.studio .sf8-theme.is-active {
-  background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.sf8-preview {
-  display: grid;
-  grid-template-columns: 28% 1fr;
-  gap: 6px;
-  height: 76px;
-  padding: 7px;
-  border-radius: 9px;
-  border: 1px solid;
-  overflow: hidden;
-}
-
-.sf8-preview-rail {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px;
-  border-radius: 6px;
-  border: 1px solid;
-}
-
-.sf8-preview-rail span {
-  display: block;
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-}
-
-.sf8-preview-rail i,
-.sf8-preview-card i {
-  display: block;
-  height: 4px;
-  border-radius: 99px;
-  opacity: 0.72;
-}
-
-.sf8-preview-main {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.sf8-preview-card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 7px;
-  border-radius: 6px;
-  border: 1px solid;
-}
-
-.sf8-preview-pill {
-  align-self: flex-end;
-  width: 24px;
-  height: 8px;
-  border-radius: 99px;
-}
-
-.sf8-theme-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.sf8-theme-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.sf8-divider {
-  height: 1px;
-  background: var(--line-soft);
-  margin: 18px 0;
+.studio .sf8-theme input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--ink);
 }
 
 .sf8-row {
@@ -1558,16 +1484,15 @@ dialog .controls,
   font-weight: 550;
 }
 
-/* Studio theme preview overrides */
-.studio.shell[data-theme="soft"] {
-  --paper: #ECECE5;
-  --sub: #E4E4DC;
-  --surface: #F6F6F2;
-  --line: #CFCEC2;
-  --line-soft: #DCDCD0;
+.studio[data-theme="light"] {
+  --paper: #fbf9f4;
 }
 
-.studio.shell[data-theme="contrast"] {
+.studio[data-theme="dark"] {
+  color-scheme: dark;
+  --sidebar: var(--sub);
+  --chip-active: var(--line);
+  --chip-active-text: var(--ink);
   --paper: #1D1B1A;
   --sub: #171514;
   --surface: #282523;
@@ -1586,46 +1511,52 @@ dialog .controls,
   --warn-soft: #3A2D14;
 }
 
-.studio.shell[data-theme="contrast"] .card,
-.studio.shell[data-theme="contrast"] .composer,
-.studio.shell[data-theme="contrast"] dialog,
-.studio.shell[data-theme="contrast"] input:not([hidden]),
-.studio.shell[data-theme="contrast"] select,
-.studio.shell[data-theme="contrast"] .evidence,
-.studio.shell[data-theme="contrast"] button.answerFigure {
-  background: var(--surface);
+.studio.waiting {
+  background: var(--paper);
+}
+
+.studio[data-theme="dark"] :is(input:not([hidden]), select, .cite) {
+  border-color: var(--line);
+}
+
+.studio[data-theme="dark"] :is(.aiText strong, .thought-line, dialog, select, input) {
   color: var(--ink);
 }
 
-.studio.shell[data-theme="contrast"] button.primary {
+.studio[data-theme="dark"] .thought-line :is(.thought-line__timer, .thought-line__chevron[data-on], .thought-line__step[data-done] .thought-line__step-text) {
+  opacity: 0.85;
+}
+
+.studio[data-theme="dark"] .tag.indexed {
+  background: var(--ready-soft);
+}
+
+.studio[data-theme="dark"] :is(.tag.failed, .deleteIcon) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.studio[data-theme="dark"] .deleteError {
+  color: var(--danger);
+}
+
+.studio[data-theme="dark"] .tag.processing {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.studio[data-theme="dark"] button.primary {
   background: var(--accent);
   color: #FAFAF8;
 }
 
-.studio.shell[data-theme="contrast"] button.primary:hover {
+.studio[data-theme="dark"] button.primary:hover {
   background: var(--accent-deep);
 }
 
-.studio.shell[data-theme="contrast"] .bubble {
+.studio[data-theme="dark"] .bubble {
   background: var(--surface);
   color: var(--ink);
-}
-
-/* Studio density overrides */
-.studio.shell[data-density="compact"] .card {
-  padding: 12px 14px;
-}
-
-.studio.shell[data-density="compact"] .sf8-row {
-  padding: 10px 0;
-}
-
-.studio.shell[data-density="spacious"] .card {
-  padding: 24px 26px;
-}
-
-.studio.shell[data-density="spacious"] .sf8-row {
-  padding: 18px 0;
 }
 
 /* Visual drag-and-drop overlay */
@@ -1881,4 +1812,78 @@ dialog .controls,
   color: var(--ink, #302B28);
   font-size: 16px;
   font-weight: 600;
+}
+
+.thread.empty .composerArea .prompt-bar { margin-inline: auto; }
+
+/* Match the live layout, including line wrapping, without rendering user data. */
+.workspaceSkeleton {
+  --sk-fill: color-mix(in srgb, var(--ink) 12%, transparent);
+  pointer-events: none;
+
+  & i, & :where(.welcome h1, .welcome p, .meta, .welcome > div:first-child)::after {
+    display: block;
+    width: 96px;
+    max-width: 100%;
+    height: 11px;
+    border-radius: 6px;
+    background: var(--sk-fill);
+    animation: workspacePulse 1.65s ease-in-out infinite;
+  }
+
+  & .skIcon { width: 18px; height: 18px; border-radius: 5px; }
+  & .skAvatar { width: 32px; height: 32px; border-radius: 50%; }
+  & .app-sb__head { justify-content: flex-start; gap: 10px; height: 39px; }
+  & .app-sb__head .skIcon { width: 26px; height: 26px; }
+  & .app-sb__head i:last-child { height: 17px; }
+  & .skAction { width: 100%; height: 39px; border-radius: 11px; }
+  & .skRow { display: flex; gap: 11px; align-items: center; padding-inline: 11px; height: 34px; }
+  & .app-sb__history { padding: 18px 12px; overflow: hidden; }
+  & .app-sb__history i { margin-bottom: 24px; }
+  & .app-sb__history i:first-child { height: 8px; margin-bottom: 18px; }
+  & .app-sb__profile-copy { gap: 6px; }
+  & .app-sb__profile-copy i + i { width: 68px; height: 8px; }
+  & .top i:last-child { margin-left: auto; width: 108px; height: 28px; border-radius: 9px; }
+
+  & :is(.welcome h1, .welcome p, .meta, .welcome > div:first-child) {
+    position: relative;
+    color: transparent;
+    user-select: none;
+  }
+  & .welcome svg { visibility: hidden; }
+  & :where(.welcome h1, .welcome p, .meta, .welcome > div:first-child)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: min(84%, 390px);
+    animation-delay: -0.25s;
+  }
+  & .welcome > div:first-child::after { width: 38px; height: 38px; border-radius: 11px; }
+  & .welcome h1::after { height: 0.78em; width: min(75%, 342px); border-radius: 8px; }
+  & .meta::after { width: min(68%, 230px); height: 9px; }
+  & .prompt-bar { --pb-bg: var(--surface); }
+  & .skInput { position: relative; min-height: 44px; color: transparent; user-select: none; }
+  & .skInput i { position: absolute; top: 6px; left: 6px; width: min(60%, 298px); }
+  & .prompt-bar__bar { height: 36px; gap: 12px; }
+  & .prompt-bar__bar i:nth-child(2) { width: 68px; }
+  & .prompt-bar__bar i:nth-child(3) { width: 82px; }
+  & .prompt-bar__bar i:nth-last-child(2) { margin-left: auto; }
+  & .tabs > div { display: grid; height: 49px; place-items: center; padding-block: 6px; }
+  & .tabs i:last-child { height: 8px; width: 44px; }
+}
+
+@media (max-width: 900px) {
+  .workspaceSkeleton .prompt-bar__bar { height: 44px; gap: 8px; }
+}
+
+@keyframes workspacePulse {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspaceSkeleton i, .workspaceSkeleton .welcome > *::after, .workspaceSkeleton .meta::after {
+    animation: none;
+  }
 }

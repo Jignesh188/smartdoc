@@ -10,6 +10,7 @@ from __future__ import annotations
 
 class Collections:
     USERS = "users"
+    GOOGLE_CHALLENGES = "google_challenges"
     AUTH_SESSIONS = "auth_sessions"
     WORKSPACES = "workspaces"
     SOURCES = "sources"

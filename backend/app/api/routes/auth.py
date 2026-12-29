@@ -6,10 +6,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.services.pdf_storage import delete_workspace_data
 from app.core.database import mongo_manager
+from app.core.google_identity import GoogleLogin, consume_challenge, issue_challenge, verify_google
 from app.core.logger import get_logger
 from app.core.rate_limit import enforce_rate_limit, rate_limit_ip, refund_rate_limits
 from app.core.security import (
@@ -44,7 +47,6 @@ def _to_user_out(doc: dict[str, Any]) -> UserOut:
 async def register(payload: RegisterRequest, request: Request, response: Response) -> AuthResponse:
     await rate_limit_ip(request, "auth_register", max_requests=10, window_seconds=60)
     await enforce_rate_limit("auth_register_acct", payload.email, max_requests=10)
-    db = mongo_manager.db
     now = datetime.now(timezone.utc)
     user_id = f"usr_{uuid.uuid4().hex[:16]}"
     password_hash = await asyncio.to_thread(hash_password, payload.password)
@@ -62,6 +64,13 @@ async def register(payload: RegisterRequest, request: Request, response: Respons
         "updated_at": now,
     }
 
+    return await _provision_account(user_doc, response)
+
+
+async def _provision_account(user_doc: dict[str, Any], response: Response) -> AuthResponse:
+    db = mongo_manager.db
+    user_id = user_doc["_id"]
+    now = user_doc["created_at"]
     # Provision a dedicated default workspace & isolated Pinecone namespace for the user
     ws_id = f"ws_{uuid.uuid4().hex[:12]}"
     # Publish the account last so a provisioning failure cannot block a retry.
@@ -81,7 +90,7 @@ async def register(payload: RegisterRequest, request: Request, response: Respons
                     "updated_at": now,
                 }
             ),
-            create_auth_session(user_id=user_id, email=payload.email),
+            create_auth_session(user_id=user_id, email=user_doc["email"]),
             return_exceptions=True,
         )
         for result in (workspace_result, token):
@@ -98,6 +107,78 @@ async def register(payload: RegisterRequest, request: Request, response: Respons
     logger.info("Registered new user user_id=%s workspace=%s", user_id, ws_id)
     set_auth_cookie(response, token)
     return AuthResponse(user=_to_user_out(user_doc))
+
+
+@router.post("/google/challenge")
+async def google_challenge(request: Request, response: Response) -> dict[str, str]:
+    await rate_limit_ip(request, "auth_google_challenge", max_requests=45)
+    return await issue_challenge(request, response)
+
+
+@router.post("/google", response_model=AuthResponse)
+async def google_login(payload: GoogleLogin, request: Request, response: Response) -> AuthResponse | JSONResponse:
+    limits = [await rate_limit_ip(request, "auth_google", max_requests=20)]
+    claims = await verify_google(payload, request)
+    subject, email = claims["sub"], claims["email"]
+    users = mongo_manager.db[Collections.USERS]
+    # A verified Google subject is stable even when the Google email changes.
+    user = await users.find_one({"google_sub": subject})
+    if not user:
+        user = await users.find_one({"email": email})
+    now = datetime.now(timezone.utc)
+    conflict = "Account changed or linked to another Google account. Please sign in again."
+    if not user:
+        if payload.password is not None:
+            raise HTTPException(409, conflict)
+        await consume_challenge(payload, request)
+        name = claims.get("name")
+        name = name.strip() if isinstance(name, str) else ""
+        result = await _provision_account({
+            "_id": f"usr_{uuid.uuid4().hex[:16]}",
+            "email": email,
+            "google_sub": subject,
+            "full_name": (name or email.split("@")[0])[:80],
+            "role": "user",
+            "is_active": True,
+            "preferred_language": "auto",
+            "last_login_at": now,
+            "created_at": now,
+            "updated_at": now,
+        }, response)
+        await refund_rate_limits(limits)
+        return result
+
+    if not user.get("is_active", True):
+        raise HTTPException(403, "This account has been deactivated.")
+    guard = {"_id": user["_id"], "is_active": {"$ne": False}, "google_sub": subject}
+    if user.get("google_sub") != subject:
+        stored = user.get("password_hash")
+        if "google_sub" in user or not stored:
+            raise HTTPException(409, conflict)
+        if payload.password is not None:
+            limits.append(await enforce_rate_limit("auth_login_acct", email, max_requests=10, window_seconds=60))
+        if (not payload.password or len(payload.password.encode()) > 72
+                or not await asyncio.to_thread(verify_password, payload.password, stored)):
+            return JSONResponse(status_code=409 if payload.password is None else 401, content={
+                "link_required": True, "email": email,
+                "detail": "Confirm your SmartDoc password." if payload.password is None else "Incorrect password.",
+            })
+        guard.update({"google_sub": {"$exists": False}, "email": email, "password_hash": stored})
+
+    await consume_challenge(payload, request)
+    try:
+        user = await users.find_one_and_update(
+            guard, {"$set": {"google_sub": subject, "last_login_at": now, "updated_at": now}},
+            return_document=ReturnDocument.AFTER,
+        )
+    except DuplicateKeyError:
+        raise HTTPException(409, conflict) from None
+    if not user:
+        raise HTTPException(409, conflict)
+    token = await create_auth_session(user_id=user["_id"], email=user["email"])
+    await refund_rate_limits(limits)
+    set_auth_cookie(response, token)
+    return AuthResponse(user=_to_user_out(user))
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -163,7 +244,9 @@ async def logout(
 
 
 @router.get("/session")
-async def session_status(request: Request, profile: bool = False, workspaces: bool = False) -> dict[str, Any]:
+async def session_status(
+    request: Request, profile: bool = False, workspaces: bool = False, compact: bool = False,
+) -> dict[str, Any]:
     """The public landing page supports both visitors and signed-in users."""
     try:
         user = await get_current_user(request)
@@ -173,7 +256,10 @@ async def session_status(request: Request, profile: bool = False, workspaces: bo
         return {"authenticated": False}
     if profile:
         result = {"authenticated": True, "user": _to_user_out(user)}
-        if workspaces:
+        if workspaces and compact:
+            from app.api.routes.workspaces import workspace_summaries
+            result.update(await workspace_summaries(user))
+        elif workspaces:
             from app.api.routes.workspaces import list_workspaces
             result["workspaces"] = await list_workspaces(limit=100, offset=0, current_user=user)
         return result

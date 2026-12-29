@@ -53,8 +53,10 @@ class MongoManager:
         await asyncio.gather(
             db[Collections.USERS].create_indexes([
                 IndexModel([("email", ASCENDING)], unique=True, name="ux_users_email"),
+                IndexModel([("google_sub", ASCENDING)], unique=True, sparse=True, name="ux_users_google_sub"),
                 IndexModel([("is_active", ASCENDING)], name="ix_users_active"),
             ]),
+            db[Collections.GOOGLE_CHALLENGES].create_index("expires_at", expireAfterSeconds=0),
             db[Collections.AUTH_SESSIONS].create_indexes([
                 IndexModel([("user_id", ASCENDING)], name="ix_auth_sessions_user"),
                 IndexModel([("expires_at", ASCENDING)], expireAfterSeconds=0, name="ttl_auth_sessions_exp"),

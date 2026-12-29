@@ -51,11 +51,11 @@ export function UploadCard({
             expectedMs={4500}
             size={30}
             radius={9}
-            color="#302B28"
-            surfaceColor="#F3F3EE"
+            color="var(--ink)"
+            surfaceColor="var(--paper)"
             progressColor="#F43E01"
-            doneColor="#167347"
-            errorColor="#B3261E"
+            doneColor="var(--ready)"
+            errorColor="var(--danger)"
             showTimer
           />
         </div>

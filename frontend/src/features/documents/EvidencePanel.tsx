@@ -26,6 +26,25 @@ interface EvidencePanelProps {
   onClose: () => void;
 }
 
+// Missing PDF Unicode mappings can produce control codes, private-use
+// characters and replacement glyphs. Do not guess the original wording.
+function unreadablePdfText(text: string) {
+  const compact = text.replace(/\s/g, "");
+  if (!compact) return false;
+  const invalid = compact.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd\p{Co}]/gu)?.length ?? 0;
+  if (invalid >= 3 || invalid / compact.length >= 0.04) return true;
+  const boxes = compact.match(/[\u2612\u22a0]/gu)?.length ?? 0;
+  if (boxes && (boxes >= 3 || boxes / compact.length >= 0.05)) return true;
+  // Legacy fonts may instead yield mixed-case runs with stray symbols.
+  const words = text.split(/\s+/).filter((word) => word.length >= 6);
+  const noisy = words.filter((word) =>
+    /[a-z]/.test(word) && /[A-Z]/.test(word) &&
+    /[a-z][A-Z]|[A-Z][a-z][A-Z]/.test(word) &&
+    /[\\^\x60\u2612\u22a0]|[A-Za-z][^a-zA-Z0-9\s.,:/'"-][A-Za-z]/.test(word)
+  );
+  return noisy.length >= 2 && noisy.length >= words.length / 2;
+}
+
 /** Side panel displaying the cited excerpt, extracted links, and full page evidence. */
 export function EvidencePanel({
   chunk,
@@ -42,9 +61,17 @@ export function EvidencePanel({
   onInspect,
   onClose,
 }: EvidencePanelProps) {
-  const filtered = pageEvidence.filter(
-    (item) => tab === "All" || tab.toLowerCase().startsWith(item.kind),
+  const excerpt = chunk.full_content || chunk.content_preview || "";
+  const pdf = !chunk.source_url && !!chunk.page_number;
+  const unreadable = pdf && chunk.kind !== "image" && unreadablePdfText(excerpt);
+  const context = pageEvidence.filter((item) =>
+    item.source_id === chunk.source_id && item.page_number === chunk.page_number &&
+    (tab === "All" || tab.toLowerCase().startsWith(item.kind))
   );
+  const filtered = context.filter((item) =>
+    !pdf || item.kind === "image" || !unreadablePdfText(item.raw_content)
+  );
+  const showNotice = unreadable || context.length !== filtered.length;
 
   return (
     <aside className="evidence">
@@ -67,10 +94,10 @@ export function EvidencePanel({
           value={tab}
           onChange={setTab}
           size="sm"
-          chipColor="#ECECE5"
-          activeColor="#302B28"
-          textColor="#302B28"
-          activeTextColor="#FAFAF8"
+          chipColor="var(--sub)"
+          activeColor="var(--chip-active)"
+          textColor="var(--ink)"
+          activeTextColor="var(--chip-active-text)"
           swell={0.1}
           barge={2}
           gap={6}
@@ -110,13 +137,19 @@ export function EvidencePanel({
         )
       ) : (
         <>
-          <blockquote>
-            {chunk.kind === "image" ? (
-              <AiText text={chunk.full_content || chunk.content_preview} />
-            ) : (
-              chunk.full_content || chunk.content_preview
-            )}
-          </blockquote>
+          {showNotice && (
+            <div className="card" role="status">
+              <p>Some text on this page could not be decoded reliably. Check the original PDF for the exact wording.</p>
+              <button className="outlined" onClick={() => setTab("Preview")}>
+                View original page
+              </button>
+            </div>
+          )}
+          {!unreadable && (
+            <blockquote>
+              {chunk.kind === "image" ? <AiText text={excerpt} /> : excerpt}
+            </blockquote>
+          )}
           {chunk.extracted_links
             ?.filter((url) => /^https?:\/\//i.test(url))
             .map((url) => (
@@ -178,7 +211,7 @@ export function EvidencePanel({
               </div>
             ))
           )}
-          {!loadingPageEvidence && !filtered.length && (
+          {!loadingPageEvidence && !showNotice && !filtered.length && (
             <p>No additional evidence available.</p>
           )}
         </>

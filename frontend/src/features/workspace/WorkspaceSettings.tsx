@@ -1,10 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { LogOut, Monitor, Moon, Plus, Sun, Trash2 } from "lucide-react";
 import KeyReveal from "@/components/rb/KeyReveal";
 import JellyRadio from "@/components/rb/JellyRadio";
 import type { UserProfile, WorkspaceItem } from "@/types";
 
 interface Props {
+  appearance: ThemeChoice;
+  chooseAppearance: (theme: ThemeChoice) => void;
   user: UserProfile | null;
   workspaces: WorkspaceItem[];
   workspace: WorkspaceItem | null;
@@ -19,91 +21,16 @@ interface Props {
   onNotify?: (title: string, description?: string) => void;
 }
 
-type ThemeChoice = "paper" | "soft" | "contrast";
-type DensityChoice = "compact" | "comfortable" | "spacious";
-type TextSizeChoice = "sm" | "md" | "lg";
-
-const THEME_OPTIONS: Array<{
-  id: ThemeChoice;
-  label: string;
-  desc: string;
-  bg: string;
-  surface: string;
-  ink: string;
-  line: string;
-  accent: string;
-  Icon: typeof Sun;
-}> = [
-  {
-    id: "paper",
-    label: "Warm Paper",
-    desc: "Default editorial light",
-    bg: "#F3F3EE",
-    surface: "#FAFAF8",
-    ink: "#302B28",
-    line: "#CECEBF",
-    accent: "#F43E01",
-    Icon: Sun,
-  },
-  {
-    id: "soft",
-    label: "Soft Studio",
-    desc: "Balanced low-glare neutral",
-    bg: "#ECECE5",
-    surface: "#F6F6F2",
-    ink: "#2B2927",
-    line: "#D4D3C8",
-    accent: "#C23101",
-    Icon: Monitor,
-  },
-  {
-    id: "contrast",
-    label: "Ink Dark",
-    desc: "High-contrast night preview",
-    bg: "#1D1B1A",
-    surface: "#282523",
-    ink: "#F3F3EE",
-    line: "#3E3A36",
-    accent: "#F43E01",
-    Icon: Moon,
-  },
-];
-
-const TEXT_SCALE: Record<TextSizeChoice, string> = {
-  sm: "14px",
-  md: "15px",
-  lg: "16.5px",
-};
-
-const DENSITY_PAD: Record<DensityChoice, string> = {
-  compact: "14px",
-  comfortable: "20px",
-  spacious: "26px",
-};
-
-const PREFS_KEY = "smartdoc_ui_prefs";
-
-const VALID_THEMES = new Set<ThemeChoice>(["paper", "soft", "contrast"]);
-const VALID_DENSITIES = new Set<DensityChoice>(["compact", "comfortable", "spacious"]);
-const VALID_TEXT_SIZES = new Set<TextSizeChoice>(["sm", "md", "lg"]);
-
-function readUiPrefs(): Partial<{ theme: ThemeChoice; density: DensityChoice; textSize: TextSizeChoice }> {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = window.localStorage.getItem(PREFS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return {
-      theme: VALID_THEMES.has(parsed?.theme) ? parsed.theme : undefined,
-      density: VALID_DENSITIES.has(parsed?.density) ? parsed.density : undefined,
-      textSize: VALID_TEXT_SIZES.has(parsed?.textSize) ? parsed.textSize : undefined,
-    };
-  } catch {
-    return {};
-  }
-}
+const THEME_OPTIONS = [
+  { id: "light", label: "Light", Icon: Sun },
+  { id: "dark", label: "Dark", Icon: Moon },
+  { id: "system", label: "System", Icon: Monitor },
+] as const;
+type ThemeChoice = (typeof THEME_OPTIONS)[number]["id"];
 
 export function WorkspaceSettings({
+  appearance,
+  chooseAppearance,
   user,
   workspaces,
   workspace,
@@ -117,20 +44,9 @@ export function WorkspaceSettings({
   usage,
   onNotify,
 }: Props) {
-  const [theme, setTheme] = useState<ThemeChoice>(() => readUiPrefs().theme ?? "paper");
-  const [density, setDensity] = useState<DensityChoice>(() => readUiPrefs().density ?? "comfortable");
-  const [textSize, setTextSize] = useState<TextSizeChoice>(() => readUiPrefs().textSize ?? "md");
   const [newWsName, setNewWsName] = useState("");
   const [creatingWs, setCreatingWs] = useState(false);
   const [wsError, setWsError] = useState("");
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(PREFS_KEY, JSON.stringify({ theme, density, textSize }));
-    } catch {
-      // Ignore storage quota or privacy-mode errors.
-    }
-  }, [theme, density, textSize]);
 
   async function handleCreateWs(e: React.FormEvent) {
     e.preventDefault();
@@ -149,15 +65,6 @@ export function WorkspaceSettings({
     }
   }
 
-  useEffect(() => {
-    const shell = document.querySelector(".studio.shell") as HTMLElement | null;
-    if (!shell) return;
-    shell.style.setProperty("--studio-font-size", TEXT_SCALE[textSize]);
-    shell.style.fontSize = TEXT_SCALE[textSize];
-    shell.dataset.density = density;
-    shell.dataset.theme = theme;
-  }, [theme, density, textSize]);
-
   return (
     <section className="library preferences settingsForm8">
       <header className="sf8-head">
@@ -165,119 +72,27 @@ export function WorkspaceSettings({
         <p>Appearance, reading comfort, and workspace details.</p>
       </header>
 
-      <div className="card sf8-card" style={{ padding: DENSITY_PAD[density] }}>
+      <div className="card sf8-card">
         <div className="sf8-section-head">
           <h3>Appearance</h3>
-          <p>Choose a surface tone for your reading preview.</p>
         </div>
-
-        <div className="sf8-themes" role="radiogroup" aria-label="Theme preset">
-          {THEME_OPTIONS.map((opt) => {
-            const active = theme === opt.id;
-            const Icon = opt.Icon;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                className={`sf8-theme${active ? " is-active" : ""}`}
-                onClick={() => setTheme(opt.id)}
-              >
-                <div
-                  className="sf8-preview"
-                  style={{
-                    background: opt.bg,
-                    borderColor: opt.line,
-                  }}
-                  aria-hidden="true"
-                >
-                  <div
-                    className="sf8-preview-rail"
-                    style={{ background: opt.surface, borderColor: opt.line }}
-                  >
-                    <span style={{ background: opt.accent }} />
-                    <i style={{ background: opt.ink }} />
-                    <i style={{ background: opt.line }} />
-                  </div>
-                  <div className="sf8-preview-main">
-                    <div
-                      className="sf8-preview-card"
-                      style={{ background: opt.surface, borderColor: opt.line }}
-                    >
-                      <i style={{ background: opt.ink, width: "68%" }} />
-                      <i style={{ background: opt.line, width: "45%" }} />
-                    </div>
-                    <span
-                      className="sf8-preview-pill"
-                      style={{ background: opt.accent }}
-                    />
-                  </div>
-                </div>
-                <div className="sf8-theme-meta">
-                  <span className="sf8-theme-title">
-                    <Icon size={14} />
-                    {opt.label}
-                  </span>
-                  <small>{opt.desc}</small>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="sf8-divider" />
-
-        <div className="sf8-row">
-          <div>
-            <strong>Density</strong>
-            <small>Adjust padding inside workspace cards and panels.</small>
-          </div>
-          <JellyRadio
-            ariaLabel="Interface density"
-            items={[
-              { value: "compact", label: "Compact" },
-              { value: "comfortable", label: "Comfortable" },
-              { value: "spacious", label: "Spacious" },
-            ]}
-            value={density}
-            onChange={(val) => setDensity(val as DensityChoice)}
-            size="sm"
-            chipColor="#ECECE5"
-            activeColor="#302B28"
-            textColor="#302B28"
-            activeTextColor="#FAFAF8"
-            swell={0.1}
-            barge={2}
-          />
-        </div>
-
-        <div className="sf8-row">
-          <div>
-            <strong>Text size</strong>
-            <small>Tune base reading size across answers and documents.</small>
-          </div>
-          <JellyRadio
-            ariaLabel="Base text size"
-            items={[
-              { value: "sm", label: "Small" },
-              { value: "md", label: "Default" },
-              { value: "lg", label: "Large" },
-            ]}
-            value={textSize}
-            onChange={(val) => setTextSize(val as TextSizeChoice)}
-            size="sm"
-            chipColor="#ECECE5"
-            activeColor="#302B28"
-            textColor="#302B28"
-            activeTextColor="#FAFAF8"
-            swell={0.1}
-            barge={2}
-          />
+        <div className="sf8-themes" role="radiogroup" aria-label="Appearance">
+          {THEME_OPTIONS.map(({ id, label, Icon }) => (
+            <label key={id} className="sf8-theme">
+              <input
+                type="radio"
+                name="appearance"
+                checked={appearance === id}
+                onChange={() => chooseAppearance(id)}
+              />
+              <Icon aria-hidden="true" />
+              {label}
+            </label>
+          ))}
         </div>
       </div>
 
-      <div className="card sf8-card" style={{ padding: DENSITY_PAD[density] }}>
+      <div className="card sf8-card">
         <h3>AI & reading preferences</h3>
         <p>Saved on this device for your workspace.</p>
         <div className="sf8-row">
@@ -295,17 +110,17 @@ export function WorkspaceSettings({
             value={String(topK)}
             onChange={(val) => setTopK(Number(val))}
             size="sm"
-            chipColor="#ECECE5"
-            activeColor="#302B28"
-            textColor="#302B28"
-            activeTextColor="#FAFAF8"
+            chipColor="var(--sub)"
+            activeColor="var(--chip-active)"
+            textColor="var(--ink)"
+            activeTextColor="var(--chip-active-text)"
             swell={0.12}
             barge={3}
           />
         </div>
       </div>
 
-      <div className="card sf8-card" style={{ padding: DENSITY_PAD[density] }}>
+      <div className="card sf8-card">
         <h3>Profile & Workspace</h3>
         <strong>{user?.full_name}</strong>
         <p>{user?.email}</p>
@@ -356,9 +171,9 @@ export function WorkspaceSettings({
               hideAfter={5000}
               prefix={3}
               suffix={4}
-              background="#F3F3EE"
-              color="#302B28"
-              accent="#C23101"
+              background="var(--paper)"
+              color="var(--ink)"
+              accent="var(--accent-text)"
               width={360}
               radius={12}
               onCopy={() => onNotify?.("Workspace ID copied", "Ready to paste")}
@@ -386,7 +201,7 @@ export function WorkspaceSettings({
         )}
       </div>
 
-      <div className="card sf8-card" style={{ padding: DENSITY_PAD[density] }}>
+      <div className="card sf8-card">
         <h3>Document storage</h3>
         {usage}
       </div>

@@ -1,7 +1,7 @@
 .app-sb {
   width: 272px;
   flex: none;
-  background: var(--sub, #ECECE5);
+  background: var(--sidebar, var(--paper));
   border-right: 1px solid var(--line-soft, #E0E0D4);
   color: var(--ink, #302B28);
   height: 100dvh;
@@ -121,7 +121,7 @@
   background: rgb(48 43 40 / 4%) !important;
 }
 .app-sb__nav-item.is-active {
-  color: var(--accent-text, #C23101);
+  color: var(--ink);
   font-weight: 600 !important;
 }
 
@@ -129,8 +129,8 @@
   position: absolute;
   inset: 0;
   border-radius: 10px;
-  background: var(--soft, #FFF1E9);
-  border: 1px solid color-mix(in srgb, var(--accent, #F43E01) 18%, transparent);
+  background: transparent;
+  border: 0;
   pointer-events: none;
   z-index: 0;
 }

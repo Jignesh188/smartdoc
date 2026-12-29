@@ -1,11 +1,17 @@
+import { preload } from "react-dom";
 import { useCallback, useEffect, useState } from "react";
 import { authFetch, getApiUrl, logoutSession, refreshSession } from "@/lib/auth";
 import { cacheKey, clearAllCache, dataCache } from "@/lib/cache";
-import { useRouter } from "next/navigation";
 import type { UserProfile, WorkspaceItem } from "@/types";
 
 export function useWorkspaceSession(activeRequest: React.RefObject<AbortController | null>) {
-  const router = useRouter();
+  const sessionPath = "/api/v1/auth/session?profile=true&workspaces=true&compact=true";
+  // Start the cookie-authenticated request while the browser loads workspace JS.
+  // On Vercel the API is same-origin. Local dev resolves the host in the browser.
+  if (typeof window === "undefined" && process.env.NODE_ENV === "production") {
+    const origin = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "";
+    preload(origin + sessionPath, { as: "fetch", crossOrigin: "use-credentials", fetchPriority: "high" });
+  }
   const [user, setUser] = useState<UserProfile | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceItem | null>(null);
@@ -18,8 +24,8 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     clearAllCache();
     setAuthChecking(true);
     const confirmed = await logoutSession();
-    router.replace(confirmed ? "/login" : "/login?logout=unconfirmed");
-  }, [router, activeRequest]);
+    window.location.replace(confirmed ? "/login" : "/login?logout=unconfirmed");
+  }, [activeRequest]);
 
   const selectWorkspace = useCallback((ws: WorkspaceItem) => {
     activeRequest.current?.abort();
@@ -82,8 +88,8 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     }
     clearAllCache();
     setAuthChecking(true);
-    router.replace("/login");
-  }, [router, activeRequest]);
+    window.location.replace("/login");
+  }, [activeRequest]);
 
   useEffect(() => {
     const endSession = () => {
@@ -91,7 +97,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
       activeRequest.current = null;
       clearAllCache();
       setAuthChecking(true);
-      router.replace("/login");
+      window.location.replace("/login");
     };
     const controller = new AbortController();
     const { signal } = controller;
@@ -106,7 +112,9 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
     window.addEventListener("smartdoc-session-ended", endSession);
     const init = async () => {
       try {
-        const me = await authFetch(`${getApiUrl()}/api/v1/auth/session?profile=true&workspaces=true`, { signal });
+        const me = await authFetch(getApiUrl() + sessionPath, {
+          signal: AbortSignal.any?.([signal, AbortSignal.timeout(20000)]) ?? signal,
+        });
         if (!me.ok) throw new Error();
         const session = await me.json();
         if (signal.aborted) return;
@@ -114,7 +122,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
         const profile: UserProfile = session.user;
         const list: WorkspaceItem[] = session.workspaces ?? [];
         // Older API versions return only the profile.
-        let more = !session.workspaces || list.length === 100;
+        let more = session.has_more ?? (!session.workspaces || list.length === 100);
         while (more && !signal.aborted) {
           const ws = await authFetch(`${getApiUrl()}/api/v1/workspaces?limit=100&offset=${list.length}`, { signal });
           if (ws.status === 401 || ws.status === 403) return;
@@ -136,14 +144,15 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
         if (!signal.aborted) setAuthError(true);
       }
     };
-    init();
+    // React development mode mounts twice. Only start the surviving request.
+    queueMicrotask(() => { if (!signal.aborted) void init(); });
     return () => {
       controller.abort();
       if (refreshTimer) clearInterval(refreshTimer);
       document.removeEventListener("visibilitychange", refreshIfDue);
       window.removeEventListener("smartdoc-session-ended", endSession);
     };
-  }, [router, activeRequest]);
+  }, [activeRequest, sessionPath]);
 
   return {
     user,

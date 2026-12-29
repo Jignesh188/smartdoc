@@ -2,13 +2,12 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Eye, EyeOff, ArrowUpRight } from "lucide-react";
+import { GoogleButton } from "../GoogleButton";
 import { AccountLayout } from "../AccountLayout";
 import { getApiUrl, passwordTooLong } from "@/lib/auth";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -29,6 +28,7 @@ export default function LoginPage() {
   const [visible, show] = useState(false);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError(null);
 
     const cleanEmail = email.trim().toLowerCase();
@@ -49,7 +49,6 @@ export default function LoginPage() {
     }
 
     setLoading(true);
-    router.prefetch("/workspace");
     try {
       const res = await fetch(`${getApiUrl()}/api/v1/auth/login`, {
         method: "POST",
@@ -71,7 +70,7 @@ export default function LoginPage() {
         throw new Error(detail);
       }
 
-      router.push("/workspace");
+      window.location.replace("/workspace");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in.");
     } finally {
@@ -86,6 +85,7 @@ export default function LoginPage() {
           <h1>Welcome back</h1>
           <p>Sign in to your workspace.</p>
         </header>
+        <GoogleButton disabled={loading} setLoading={setLoading} setError={setError} />
         {error && (
           <div role="alert" className="alert">
             {error}

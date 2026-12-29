@@ -52,8 +52,39 @@ async def list_workspaces(
     offset: int = Query(default=0, ge=0),
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[WorkspaceOut]:
+    docs = await _workspace_documents(current_user, limit, offset)
     db = mongo_manager.db
-    cursor = db["workspaces"].find({"user_id": current_user["_id"]}).sort([("created_at", 1), ("_id", 1)]).skip(offset)
+    ws_ids = [doc["_id"] for doc in docs]
+    counts_by_ws: dict[str, int] = {}
+    if ws_ids:
+        agg = db["sources"].aggregate([
+            {"$match": {"workspace_id": {"$in": ws_ids}, "user_id": current_user["_id"], **unexpired()}},
+            {"$group": {"_id": "$workspace_id", "count": {"$sum": 1}}},
+        ])
+        async for row in agg:
+            counts_by_ws[row["_id"]] = int(row["count"])
+
+    return [
+        _to_workspace_out(doc, source_count=counts_by_ws.get(doc["_id"], 0))
+        for doc in docs
+    ]
+
+
+async def workspace_summaries(current_user: dict[str, Any]) -> dict[str, Any]:
+    # The workspace picker needs no source aggregation. Look ahead one record
+    # to avoid requesting an empty second page for exactly 100 workspaces.
+    docs = await _workspace_documents(current_user, 101, 0)
+    return {
+        "workspaces": [
+            _to_workspace_out(doc).model_dump(exclude={"source_count"}) for doc in docs[:100]
+        ],
+        "has_more": len(docs) > 100,
+    }
+
+
+async def _workspace_documents(current_user: dict[str, Any], limit: int, offset: int) -> list[dict]:
+    db = mongo_manager.db
+    cursor = db["workspaces"].find({"user_id": current_user["_id"]}).sort([("created_at", 1), ("_id", 1)]).skip(offset).limit(limit)
     docs = await cursor.to_list(length=limit)
 
     # Auto-create a workspace only if an older user account has zero workspaces
@@ -73,20 +104,7 @@ async def list_workspaces(
             }
             docs = [await _insert_workspace(new_ws, default=True)]
 
-    ws_ids = [doc["_id"] for doc in docs]
-    counts_by_ws: dict[str, int] = {}
-    if ws_ids:
-        agg = db["sources"].aggregate([
-            {"$match": {"workspace_id": {"$in": ws_ids}, "user_id": current_user["_id"], **unexpired()}},
-            {"$group": {"_id": "$workspace_id", "count": {"$sum": 1}}},
-        ])
-        async for row in agg:
-            counts_by_ws[row["_id"]] = int(row["count"])
-
-    return [
-        _to_workspace_out(doc, source_count=counts_by_ws.get(doc["_id"], 0))
-        for doc in docs
-    ]
+    return docs
 
 
 @router.post("", response_model=WorkspaceOut, status_code=201)

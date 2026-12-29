@@ -27,7 +27,7 @@ pymupdf==2.2
 pillow==13.0.0
 
 # Authentication & Security
-PyJWT==2.15.1
+PyJWT[crypto]==2.15.1
 bcrypt==5.1.0
 
 # Language Detection

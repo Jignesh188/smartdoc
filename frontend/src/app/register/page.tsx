@@ -2,14 +2,13 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Check, Circle, Eye, EyeOff, ArrowUpRight } from "lucide-react";
+import { GoogleButton } from "../GoogleButton";
 import { AccountLayout } from "../AccountLayout";
 import { PolicyLinks } from "../PolicyLinks";
 import { getApiUrl, passwordTooLong } from "@/lib/auth";
 
 export default function RegisterPage() {
-  const router = useRouter();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -27,6 +26,7 @@ export default function RegisterPage() {
   const [visible, show] = useState(false);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError(null);
 
     const cleanName = fullName.trim();
@@ -57,7 +57,6 @@ export default function RegisterPage() {
       return;
     }
     setLoading(true);
-    router.prefetch("/workspace");
     try {
       const res = await fetch(`${getApiUrl()}/api/v1/auth/register`, {
         method: "POST",
@@ -84,7 +83,7 @@ export default function RegisterPage() {
         throw new Error(detail);
       }
 
-      router.push("/workspace");
+      window.location.replace("/workspace");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to create account.",
@@ -107,6 +106,7 @@ export default function RegisterPage() {
         <header>
           <h1>Create your account</h1>
         </header>
+        <GoogleButton disabled={loading} setLoading={setLoading} setError={setError} />
         {error && (
           <div role="alert" className="alert">
             {error}

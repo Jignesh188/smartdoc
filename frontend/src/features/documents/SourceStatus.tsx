@@ -31,9 +31,9 @@ export function SourceStatus({ source }: { source: SourceItem }) {
           size={15}
           strokeWidth={2.2}
           strike={false}
-          color={source.status === "processing" ? "#865300" : "currentColor"}
-          doneColor="#167347"
-          errorColor="#B3261E"
+          color={source.status === "processing" ? "var(--warn)" : "currentColor"}
+          doneColor="var(--ready)"
+          errorColor="var(--danger)"
         />
         {text}
       </span>

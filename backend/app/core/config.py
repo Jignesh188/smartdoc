@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
+    GOOGLE_CLIENT_ID: str = ""
+
     # JWT Authentication
     JWT_SECRET_KEY: str = Field(repr=False)
     JWT_ALGORITHM: Literal["HS256", "HS384", "HS512"] = "HS256"

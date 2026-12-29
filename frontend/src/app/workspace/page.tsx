@@ -69,9 +69,42 @@ const ImageLightboxDialog = dynamic(
   { ssr: false },
 );
 
-const UI_TEXT_SCALE: Record<string, string> = { sm: "14px", md: "15px", lg: "16.5px" };
-const UI_THEMES = new Set(["paper", "soft", "contrast"]);
-const UI_DENSITIES = new Set(["compact", "comfortable", "spacious"]);
+type Appearance = "light" | "dark" | "system";
+const PROMPT_PLACEHOLDER = "Ask anything about your documents… (@ sources, / commands)";
+const UI_PREFS = "smartdoc_ui_prefs";
+
+function useAppearance() {
+  const [appearance, setAppearance] = useState<Appearance>("light");
+  const [systemDark, setSystemDark] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(UI_PREFS) || "{}")?.theme;
+      // Keep the old Ink Dark choice. Both former light presets map to Light.
+      if (saved === "contrast" || saved === "dark") setAppearance("dark");
+      if (saved === "system") setAppearance("system");
+    } catch {
+      // Local storage may be unavailable.
+    }
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const update = () => setSystemDark(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  function chooseAppearance(theme: Appearance) {
+    setAppearance(theme);
+    try {
+      localStorage.setItem(UI_PREFS, JSON.stringify({ theme }));
+    } catch {
+      // Keep the selection for this visit.
+    }
+  }
+
+  const dark = appearance === "dark" || (appearance === "system" && systemDark);
+  return { appearance, chooseAppearance, theme: dark ? "dark" : "light" };
+}
 
 export default function WorkspacePage() {
   const [search, setSearch] = useState<string | null>(null);
@@ -95,7 +128,7 @@ export default function WorkspacePage() {
     [],
   );
   const [shortcutLabel, setShortcutLabel] = useState("Ctrl+K");
-  const shellRef = useRef<HTMLDivElement | null>(null);
+  const { appearance, chooseAppearance, theme } = useAppearance();
   useEffect(() => {
     if (typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)) {
       setShortcutLabel("⌘K");
@@ -143,23 +176,6 @@ export default function WorkspacePage() {
     deleteWorkspace,
     deleteAccount,
   } = useWorkspaceSession(activeRequest);
-  useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell) return;
-    try {
-      const raw = window.localStorage.getItem("smartdoc_ui_prefs");
-      const prefs = raw ? JSON.parse(raw) : {};
-      const theme = UI_THEMES.has(prefs?.theme) ? prefs.theme : "paper";
-      const density = UI_DENSITIES.has(prefs?.density) ? prefs.density : "comfortable";
-      const textScale = UI_TEXT_SCALE[prefs?.textSize] ?? UI_TEXT_SCALE.md;
-      shell.dataset.theme = theme;
-      shell.dataset.density = density;
-      shell.style.setProperty("--studio-font-size", textScale);
-      shell.style.fontSize = textScale;
-    } catch {
-      // Ignore storage or JSON errors and keep default theme.
-    }
-  }, [authChecking]);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [renameError, setRenameError] = useState("");
   const [renameSaving, setRenameSaving] = useState(false);
@@ -293,23 +309,19 @@ export default function WorkspacePage() {
       if (evidenceViewer?.chunk.source_id === id) setEvidenceViewer(null);
     });
 
-  if (authChecking)
+  if (authChecking && authError)
     return (
-      <main className={studio + " waiting"}>
-        {authError ? (
+      <main data-theme={theme} className={studio + " waiting"}>
           <div className="card waitingCard">
-            <StatusMark status="failed" size={24} errorColor="#B3261E" strike={false} />
+            <StatusMark status="failed" size={24} errorColor="var(--danger)" strike={false} />
             <span>Unable to load your workspace.</span>
             <button className="primary" onClick={() => location.reload()}>Retry</button>
           </div>
-        ) : (
-          <div className="waitingCard">
-            <BrandMark size={34} />
-            <StatusMark status="running" size={20} color="#F43E01" label="Loading workspace…" strike={false} />
-          </div>
-        )}
       </main>
     );
+
+  if (authChecking) return <WorkspaceSkeleton theme={theme} />;
+
   const pdfs = sources.filter(s => s.source_type !== "url");
   const selected = pdfs.find((s) => s.id === detail);
   const ev = evidenceViewer?.chunk;
@@ -387,11 +399,7 @@ export default function WorkspacePage() {
       Upload PDF
     </button>
   );
-  const usage = (
-    <p className="meta">
-      One PDF up to 4.5 MB · Auto-delete after 7 days
-    </p>
-  );
+  const usage = <UploadNote />;
   const transfers = (
     <UploadCard receipt={receipt ? sources.find(source => source.id === receipt.id) ?? receipt : null} sending={sending} onDismiss={dismissUpload} />
   );
@@ -429,7 +437,7 @@ export default function WorkspacePage() {
         inputRef={textareaRef}
         value={question}
         onValueChange={setQuestion}
-        placeholder="Ask anything about your documents… (@ sources, / commands)"
+        placeholder={PROMPT_PLACEHOLDER}
         sources={promptSources}
         commands={promptCommands}
         efforts={["Quick", "Balanced", "Deep"]}
@@ -472,7 +480,7 @@ export default function WorkspacePage() {
   );
   return (
     <div
-      ref={shellRef}
+      data-theme={theme}
       className={studio + " shell" + (dragging ? " is-dragging" : "")}
       onDragEnter={(e) => {
         if (e.dataTransfer?.types?.includes("Files")) {
@@ -578,14 +586,7 @@ export default function WorkspacePage() {
                   <p role="alert">Could not load this conversation. Select it again to retry.</p>
                 ) : !turns.length ? (
                   <div className="welcome">
-                    <div className="flex justify-center mb-4">
-                      <BrandMark size={38} />
-                    </div>
-                    <h1>What would you like to explore?</h1>
-                    <p>
-                      Upload a document or ask a question about your knowledge
-                      base.
-                    </p>
+                    <WelcomeHeading />
                     <div className="chips">
                       {pdfs.slice(0, 3).map((s) => (
                         <button
@@ -620,8 +621,8 @@ export default function WorkspacePage() {
                                 grid={3}
                                 shape="round"
                                 color="var(--accent, #F43E01)"
-                                doneColor="#167347"
-                                errorColor="#B3261E"
+                                doneColor="var(--ready)"
+                                errorColor="var(--danger)"
                                 cellSize={5}
                                 gap={2}
                                 fontSize={14}
@@ -640,9 +641,10 @@ export default function WorkspacePage() {
                               label={thinkingLabel}
                               steps={thinkingSteps}
                               glyph="sparkle"
-                              color="#302B28"
+                              color="var(--ink)"
                               glyphColor="#F43E01"
                               fontSize={14}
+                              breathDepth={theme === "dark" ? 0.18 : 0.45}
                               shimmer={false}
                               collapsible
                               showTimer
@@ -728,6 +730,8 @@ export default function WorkspacePage() {
         )}
         {activeView === "settings" && (
           <WorkspaceSettings
+            appearance={appearance}
+            chooseAppearance={chooseAppearance}
             user={user}
             workspaces={workspaces}
             workspace={workspace}
@@ -900,9 +904,9 @@ export default function WorkspacePage() {
             <HoldButton
               size="sm"
               radius={10}
-              backgroundColor="#ECECE5"
+              backgroundColor="var(--sub)"
               fillColor="#B3261E"
-              textColor="#302B28"
+              textColor="var(--ink)"
               fillTextColor="#FAFAF8"
               holdTime={1200}
               doneLabel="Deleting…"
@@ -953,9 +957,9 @@ export default function WorkspacePage() {
             <HoldButton
               size="sm"
               radius={10}
-              backgroundColor="#ECECE5"
+              backgroundColor="var(--sub)"
               fillColor="#B3261E"
-              textColor="#302B28"
+              textColor="var(--ink)"
               fillTextColor="#FAFAF8"
               holdTime={1200}
               doneLabel="Deleting…"
@@ -985,6 +989,84 @@ export default function WorkspacePage() {
         toasts={toasts}
         onClose={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
       />
+    </div>
+  );
+}
+
+function WelcomeHeading() {
+  return (
+    <>
+      <div className="flex justify-center mb-4">
+        <BrandMark size={38} />
+      </div>
+      <h1>What would you like to explore?</h1>
+      <p>
+        Upload a document or ask a question about your knowledge
+        base.
+      </p>
+    </>
+  );
+}
+
+function UploadNote() {
+  return (
+    <p className="meta">
+      One PDF up to 4.5 MB · Auto-delete after 7 days
+    </p>
+  );
+}
+
+function WorkspaceSkeleton({ theme }: { theme: string }) {
+  return (
+    <div data-theme={theme} className={studio + " shell workspaceSkeleton"} aria-busy="true"
+      role="status" aria-label="Loading workspace">
+      <div className="app-sb app-sb--desktop" aria-hidden="true">
+        <div className="app-sb__inner">
+          <div className="app-sb__head"><i className="skIcon" /><i /></div>
+          <div className="app-sb__actions">
+            <i className="skAction" />
+            <div className="skRow"><i className="skIcon" /><i /></div>
+          </div>
+          <div className="app-sb__nav">
+            {[64, 112, 86, 72].map(width => (
+              <div key={width} className="skRow"><i className="skIcon" /><i style={{ width }} /></div>
+            ))}
+          </div>
+          <div className="app-sb__history">
+            {[40, 164, 130, 184, 108].map(width => <i key={width} style={{ width }} />)}
+          </div>
+          <div className="app-sb__profile">
+            <i className="skAvatar" />
+            <div className="app-sb__profile-copy"><i /><i /></div>
+            <i className="skIcon" />
+          </div>
+        </div>
+      </div>
+      <div className="stage" aria-hidden="true">
+        <div className="row top"><i className="mobile skIcon" /><i /><i /></div>
+        <div className="thread empty">
+          <div className="column">
+            <div className="welcome">
+              <WelcomeHeading />
+              <div className="chips" />
+            </div>
+            <div className="composerArea">
+              <div className="prompt-bar">
+                <div className="prompt-bar__field">
+                  <div className="prompt-bar__input skInput">{PROMPT_PLACEHOLDER}<i /></div>
+                  <div className="prompt-bar__bar">
+                    <i className="skAvatar" /><i /><i /><i className="skIcon" /><i className="skAvatar" />
+                  </div>
+                </div>
+              </div>
+              <UploadNote />
+            </div>
+          </div>
+        </div>
+        <div className="mobile tabs">
+          {[0, 1, 2, 3].map(key => <div key={key}><i className="skIcon" /><i /></div>)}
+        </div>
+      </div>
     </div>
   );
 }

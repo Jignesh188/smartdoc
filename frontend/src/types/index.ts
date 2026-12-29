@@ -11,7 +11,7 @@ export interface WorkspaceItem {
   user_id: string;
   name: string;
   description: string;
-  source_count: number;
+  source_count?: number;
 }
 
 export interface SourceItem {
