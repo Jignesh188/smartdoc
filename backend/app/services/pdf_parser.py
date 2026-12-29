@@ -6,11 +6,12 @@ from dataclasses import dataclass, field
 from io import BytesIO
 import time
 from functools import lru_cache
-from typing import Any
 
 import pymupdf as fitz
 from langdetect import DetectorFactory, LangDetectException, detect
 from PIL import Image
+
+from app.services.pdf_tables import aligned_columns, page_tables
 
 DetectorFactory.seed = 0
 
@@ -54,32 +55,6 @@ def detect_language_safe(text: str, default: str = "en") -> str:
         return str(detect(cleaned))
     except LangDetectException:
         return default
-
-
-def _table_to_markdown(rows: list[list[Any]]) -> str:
-    if not rows:
-        return ""
-    cleaned_rows: list[list[str]] = []
-    for row in rows:
-        cleaned = [str(cell).replace("\n", " ").replace("|", "\\|").strip() if cell is not None else "" for cell in row]
-        if any(cleaned):
-            cleaned_rows.append(cleaned)
-    if len(cleaned_rows) < 2:
-        return ""
-
-    col_count = max(len(r) for r in cleaned_rows)
-    if col_count < 2:
-        return ""
-    padded = [r + [""] * (col_count - len(r)) for r in cleaned_rows]
-    columns = [i for i in range(col_count) if any(row[i] for row in padded)]
-    if len(columns) < 2:
-        return ""
-    padded = [[row[i] for i in columns] for row in padded]
-    col_count = len(columns)
-    header = "| " + " | ".join(padded[0]) + " |"
-    separator = "| " + " | ".join(["---"] * col_count) + " |"
-    body = ["| " + " | ".join(r) + " |" for r in padded[1:]]
-    return "\n".join([header, separator, *body])
 
 
 def _overlap_ratio(a: fitz.Rect, b: fitz.Rect) -> float:
@@ -147,21 +122,20 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
                 raise InvalidPDF("Page graphics exceed the processing budget.")
             ordered = []
             tables = []
-            if drawings and blocks and not (len(drawings) == 1 and len(drawings[0]["items"]) == 1
-                                            and drawings[0]["items"][0][0] == "l"):
+            ruled = drawings and not (len(drawings) == 1 and len(drawings[0]["items"]) == 1
+                                       and drawings[0]["items"][0][0] == "l")
+            if blocks and (ruled or aligned_columns(blocks)):
                 try:
-                    for table in page.find_tables().tables:
-                        rows = table.extract()
-                        if table.header.external and any(table.header.names):
-                            rows.insert(0, table.header.names)
-                        md = _table_to_markdown(rows)
-                        if md:
-                            rect = fitz.Rect(table.bbox)
-                            tables.append(rect)
-                            ordered.append((rect, ExtractedElement("table", number, md,
-                                            language=script_language(md) or page_language, links=links_in(rect)), False))
-                except Exception:
-                    raise InvalidPDF(f"Table extraction failed on page {number}.") from None
+                    detected = list(page_tables(page))
+                except (RuntimeError, ValueError, IndexError, TypeError):
+                    # Leave the original text layer intact on malformed grids.
+                    detected = []
+                for box, parts in detected:
+                    tables.append(box)
+                    for rect, kind, content in parts:
+                        element = ExtractedElement(kind, number, content,
+                            language=script_language(content) or page_language, links=links_in(rect))
+                        ordered.append((rect, element, False))
 
             for block in blocks:
                 lines = []
@@ -236,7 +210,8 @@ def parse_pdf_multimodal(pdf: bytes, source_id: str) -> ParsedPDFResult:
                     section = elem.content
                 elem.context = section
                 if elem.kind != "text" and previous and 0 <= rect.y0 - previous[0] <= 60:
-                    elem.context = previous[1][-180:]
+                    if elem.kind == "image" or ("\n" not in previous[1] and len(previous[1]) <= 180):
+                        elem.context = previous[1][-180:]
                 if elem.kind == "text":
                     previous = (rect.y1, elem.content)
                 if elem.content and len(samples) < 5:

@@ -638,6 +638,72 @@
   background: var(--sub);
 }
 
+.tableFrame {
+  contain: inline-size;
+  margin: 12px 0;
+  white-space: normal;
+}
+
+.tableHint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tableViewport {
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  max-height: 60dvh;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.tableViewport:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.reading .tableViewport table {
+  display: table;
+  border-collapse: separate;
+  border-spacing: 0;
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.reading .tableViewport :is(td, th) {
+  min-width: 3ch;
+  max-width: min(64vw, 24rem);
+  padding: 9px clamp(8px, 2vw, 14px);
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.reading .tableViewport tr > :first-child {
+  max-width: min(32vw, 13rem);
+  z-index: 1;
+}
+
+.reading .tableViewport th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.reading .tableViewport th:first-child { z-index: 3; }
+.reading .tableViewport tr > :last-child { border-right: 0; }
+.reading .tableViewport tbody tr:last-child td { border-bottom: 0; }
+
 .reading .cite {
   display: inline-flex;
   margin: 0 2px;

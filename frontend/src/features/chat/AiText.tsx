@@ -3,10 +3,12 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BlurHighlight } from "@/components/rb/BlurHighlight";
 import type { RetrievedChunk } from "@/types";
+import { ScrollableTable } from "./ScrollableTable";
 import { normalizeAiMarkdown } from "./format";
 
 const plugins = [remarkGfm];
 const captionComponents: Components = {
+  table: ScrollableTable,
   img: () => null,
   a: ({ children }) => <>{children}</>,
   strong: ({ children }) => <BlurHighlight inline>{children}</BlurHighlight>,

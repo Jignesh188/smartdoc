@@ -490,6 +490,12 @@ async def stream_rag_query(req: ChatQueryRequest, user_id: str) -> AsyncIterator
             "If the evidence does not contain the answer, state that clearly without fabricating facts. "
             "Answer in English by default, or naturally in the language the user writes in."
         )
+        if any(chunk.kind == "table" and not chunk.source_url for chunk in retrieved_chunks):
+            system_prompt += (
+                " Read each table value with its row and full column heading. Preserve units, currencies and precision. "
+                "Blanks are unknown, not zero. Do not add subtotal or total rows to their components. "
+                "For tabular answers use a Markdown table with a header and separator row, then cite below it."
+            )
         if response_language.lower() != "auto" and re.fullmatch(r"[a-zA-Z]{2,12}(?:-[a-zA-Z]{2,8})?", response_language):
             system_prompt += f" Use the session response language ({response_language}) for this answer."
         user_prompt = (

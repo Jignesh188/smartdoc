@@ -7,6 +7,7 @@ import { Copy, X } from "lucide-react";
 import JellyRadio from "@/components/rb/JellyRadio";
 import StatusMark from "@/components/rb/StatusMark";
 import { AuthenticatedImage } from "@/components/AuthenticatedImage";
+import { ScrollableTable } from "@/features/chat/ScrollableTable";
 import { AiText } from "@/features/chat/AiText";
 import type { PageEvidenceItem, RetrievedChunk } from "@/types";
 
@@ -145,7 +146,14 @@ export function EvidencePanel({
               </button>
             </div>
           )}
-          {!unreadable && (
+          {!unreadable && pdf && chunk.kind === "table" ? (
+            <div className="reading">
+              <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}
+                components={{ table: ScrollableTable, img: () => null, a: ({ children }) => <>{children}</> }}>
+                {excerpt}
+              </ReactMarkdown>
+            </div>
+          ) : !unreadable && (
             <blockquote>
               {chunk.kind === "image" ? <AiText text={excerpt} /> : excerpt}
             </blockquote>
@@ -184,7 +192,7 @@ export function EvidencePanel({
                   <>
                     <ReactMarkdown
                       remarkPlugins={[remarkGfm]}
-                      components={{ img: () => null }}
+                      components={{ img: () => null, table: ScrollableTable }}
                     >
                       {item.raw_content}
                     </ReactMarkdown>
