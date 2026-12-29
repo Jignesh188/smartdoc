@@ -940,18 +940,8 @@ dialog .controls,
     flex: 1;
   }
 
-  .tabs {
-    background: var(--surface);
-    border-top: 1px solid var(--line);
-    justify-content: space-evenly;
-    padding: 5px 0 max(5px, env(safe-area-inset-bottom));
-  }
-
-  .tabs button {
-    flex-direction: column;
-    gap: 3px;
-    font-size: 12px;
-    padding: 6px 10px;
+  .shell .stage {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .studio button:not(.cite) {
@@ -972,10 +962,6 @@ dialog .controls,
     top: -16px;
     background: var(--surface);
     z-index: 1;
-  }
-
-  .studio .mobile.tabs {
-    display: flex;
   }
 
   .column,
@@ -1869,8 +1855,6 @@ dialog .controls,
   & .prompt-bar__bar i:nth-child(2) { width: 68px; }
   & .prompt-bar__bar i:nth-child(3) { width: 82px; }
   & .prompt-bar__bar i:nth-last-child(2) { margin-left: auto; }
-  & .tabs > div { display: grid; height: 49px; place-items: center; padding-block: 6px; }
-  & .tabs i:last-child { height: 8px; width: 44px; }
 }
 
 @media (max-width: 900px) {

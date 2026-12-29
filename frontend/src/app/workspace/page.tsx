@@ -4,13 +4,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import { BrandMark, studio } from "../Brand";
 import {
-  Image as ImageIcon,
   MessageSquare,
   BookOpen,
   Check,
   Copy,
   FileText,
-  FolderOpen,
   Globe,
   Layers,
   Menu,
@@ -372,27 +370,6 @@ export default function WorkspacePage() {
     .join("")
     .slice(0, 2)
     .toUpperCase();
-  const nav = (
-    <>
-      {(
-        [
-          ["chat", "Chats", MessageSquare],
-          ["documents", "My Documents", FolderOpen],
-          ["links", "Links Data", Globe],
-          ["images", "Images", ImageIcon],
-        ] as const
-      ).map(([key, title, Icon]) => (
-        <button
-          key={key}
-          className={activeView === key ? "chosen" : ""}
-          onClick={() => navigate(key)}
-        >
-          <Icon />
-          {title}
-        </button>
-      ))}
-    </>
-  );
   const uploadButton = (
     <button className="primary" disabled={uploadBusy} onClick={upload}>
       <Upload />
@@ -545,6 +522,8 @@ export default function WorkspacePage() {
           <button
             className="mobile"
             aria-label="Open navigation"
+            aria-haspopup="dialog"
+            aria-expanded={isSidebarOpen}
             onClick={() => setIsSidebarOpen(true)}
           >
             <Menu />
@@ -763,7 +742,6 @@ export default function WorkspacePage() {
             onNotify={(title, description) => pushToast(title, description, "success")}
           />
         )}
-        <nav className="mobile tabs">{nav}</nav>
       </main>
       {ev && (
         <EvidencePanel
@@ -1062,9 +1040,6 @@ function WorkspaceSkeleton({ theme }: { theme: string }) {
               <UploadNote />
             </div>
           </div>
-        </div>
-        <div className="mobile tabs">
-          {[0, 1, 2, 3].map(key => <div key={key}><i className="skIcon" /><i /></div>)}
         </div>
       </div>
     </div>

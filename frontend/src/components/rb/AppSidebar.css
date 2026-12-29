@@ -330,6 +330,16 @@
   .app-sb__drawer-root {
     display: block;
   }
+  .app-sb--drawer .app-sb__inner {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .app-sb--drawer .app-sb__history {
+    min-height: 88px;
+  }
+  .app-sb--drawer .app-sb__inner > :not(.app-sb__history) {
+    flex-shrink: 0;
+  }
   .app-sb__session-del,
   .app-sb__session-edit {
     opacity: 0.8;
