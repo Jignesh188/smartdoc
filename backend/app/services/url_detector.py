@@ -75,7 +75,7 @@ def _is_public_ip(ip_text: str) -> bool:
     return bool(addr.is_global)
 
 
-def _check_dns_public(hostname: str) -> None:
+def _check_dns_public(hostname: str) -> list[str]:
     try:
         addr = ipaddress.ip_address(hostname)
     except ValueError:
@@ -84,7 +84,7 @@ def _check_dns_public(hostname: str) -> None:
     if addr is not None:
         if not addr.is_global:
             raise InvalidLinkError("Private or internal IP addresses cannot be scraped.")
-        return
+        return [str(addr)]
 
     try:
         infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
@@ -98,6 +98,7 @@ def _check_dns_public(hostname: str) -> None:
         ip_text = info[4][0]
         if not _is_public_ip(ip_text):
             raise InvalidLinkError("Private or internal network addresses cannot be scraped.")
+    return list(dict.fromkeys(info[4][0] for info in infos))
 
 
 async def validate_public_url(raw_url: str) -> str:

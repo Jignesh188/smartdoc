@@ -27,6 +27,7 @@ from app.services.chunking import ChunkRecord, _stable_id, normalize_unicode_nfc
 from app.services.embeddings import embedding_service
 from app.services.pdf_limits import provider_budget, ModelLimit, ModelUnavailable
 from app.services.pdf_parser import detect_language_safe
+from app.services.public_html import read_public_html
 from app.services.pdf_storage import (
     RETENTION, cleanup, is_searchable, now, remove_source, schedule_cleanup,
     touch_workspace, transaction, unexpired,
@@ -63,6 +64,27 @@ class ScrapedPage:
     images: list[str] = field(default_factory=list)
     language: str = "en"
     warnings: list[str] = field(default_factory=list)
+    reader_chars: int = 0
+
+
+def _web_excerpt(text: str) -> str:
+    """Keep small pages intact and bound expensive work before Markdown parsing."""
+    settings = get_settings()
+    # Estimate unique text per embedding batch after accounting for overlap.
+    stride = settings.CHUNK_SIZE - settings.CHUNK_OVERLAP
+    batch_chars = settings.CHUNK_SIZE + (settings.EMBEDDING_BATCH_SIZE - 1) * stride
+    if len(text) <= min(2 * batch_chars, MAX_MARKDOWN_CHARS):
+        return text
+    end = min(len(text) // 2, 4 * batch_chars, MAX_MARKDOWN_CHARS)
+    # Prefer whole sections, rows and sentences near the target. A long line
+    # without word breaks (e.g. CJK text) still gets a bounded excerpt.
+    start = end * 9 // 10
+    for separators in (("\n\n",), ("\n",), (". ", "? ", "! ", "।", "。", "！", "？"), (" ", "\t")):
+        cut = max(text.rfind(sep, start, end) for sep in separators)
+        if cut >= 0:
+            end = cut + 1
+            break
+    return text[:end].rstrip()
 
 
 def _safe_absolute_url(candidate: str, base_url: str) -> str | None:
@@ -124,7 +146,11 @@ def _chunk_links_and_images(piece: str, base_url: str) -> tuple[list[str], list[
     return list(combined)[:MAX_CHUNK_LINKS], images[:MAX_CHUNK_LINKS]
 
 
-async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
+class _ReaderUnavailable(LinkScrapeError):
+    """Transient failure eligible for a static HTML fallback."""
+
+
+async def _request_firecrawl(url: str, pdf: bool) -> dict:
     """Call Firecrawl REST API asynchronously for a single webpage."""
     settings = get_settings()
     api_key = settings.FIRECRAWL_API_KEY.strip()
@@ -132,7 +158,6 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
         raise LinkScrapeError("Link scraping is not configured (missing FIRECRAWL_API_KEY).")
 
     timeout_seconds = max(5, int(settings.FIRECRAWL_TIMEOUT_SECONDS))
-    pdf = urlsplit(url).path.lower().endswith(".pdf")
     if pdf:
         timeout_seconds = max(timeout_seconds, 65)
     payload = {
@@ -155,14 +180,18 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
         raise LinkScrapeError("The shared link reader is busy. Please retry in a minute.") from None
     except httpx.TimeoutException as exc:
         logger.warning("Firecrawl timeout for url_hash=%s", hashlib.sha256(url.encode()).hexdigest()[:12])
-        raise LinkScrapeError("Scraping timed out. Please try again or check if the website is reachable.") from exc
+        raise _ReaderUnavailable("The page took too long to load.") from exc
     except httpx.HTTPError as exc:
         logger.warning("Firecrawl HTTP error (%s)", type(exc).__name__)
-        raise LinkScrapeError("Could not reach the scraping service. Please try again.") from exc
+        raise _ReaderUnavailable("The link reader could not connect.") from exc
 
     status = response.status_code
     if status != 200:
         logger.warning("Firecrawl returned HTTP %d", status)
+        if status in (408, 504):
+            raise _ReaderUnavailable("The page took too long to load.")
+        if status in (500, 502, 503):
+            raise _ReaderUnavailable("The link reader could not load this page.")
         if status in (401, 403):
             raise LinkScrapeError("Link scraping credentials were rejected. Check FIRECRAWL_API_KEY.")
         if status == 402:
@@ -188,8 +217,31 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
     status_code = str(metadata.get("statusCode", "200"))
     if status_code.isdigit() and int(status_code) >= 400:
         raise LinkScrapeError(f"The source returned HTTP {status_code}. Check that the link is public and still available.")
+    return data
+
+
+async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
+    pdf = urlsplit(url).path.lower().endswith(".pdf")
     warnings = []
-    if pdf or "pdf" in str(metadata.get("contentType", "")).lower():
+    try:
+        data = await _request_firecrawl(url, pdf)
+    except _ReaderUnavailable as exc:
+        if pdf:
+            raise LinkScrapeError(f"{exc} Try uploading the PDF directly.") from None
+        try:
+            data = await read_public_html(url)
+        except (TimeoutError, OSError, ValueError, LookupError, httpx.HTTPError, httpx.InvalidURL):
+            data = None
+        if not data:
+            raise LinkScrapeError(
+                f"{exc} Check the link or paste the relevant text into chat."
+            ) from None
+        warnings.append("Read the static webpage. Content loaded by JavaScript may be missing.")
+        if data.get("partial_html"):
+            warnings.append("The HTML download reached its size limit. Only the opening portion was read.")
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    pdf = pdf or "pdf" in str(metadata.get("contentType", "")).lower()
+    if pdf:
         warnings.append(f"Linked PDFs are read up to page {PDF_PAGE_LIMIT}.")
     raw_markdown = data.get("markdown") or ""
     if not isinstance(raw_markdown, str):
@@ -199,9 +251,13 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
         if pdf:
             raise LinkScrapeError("No readable PDF text was returned. Try uploading the PDF directly.")
         raise LinkScrapeError("No readable Markdown content was found on that webpage.")
-    if len(markdown) > MAX_MARKDOWN_CHARS:
-        markdown = markdown[:MAX_MARKDOWN_CHARS]
-        warnings.append("Only the first 500,000 characters returned by the reader were processed.")
+    reader_chars = len(markdown)
+    markdown = markdown[:MAX_MARKDOWN_CHARS] if pdf else _web_excerpt(markdown)
+    if len(markdown) < reader_chars:
+        warnings.append(
+            f"Only the first {len(markdown):,} of {reader_chars:,} characters returned by the reader "
+            "were saved. Later content is not searchable."
+        )
 
     parts = urlsplit(url)
     domain = (parts.hostname or url).lower()
@@ -209,6 +265,9 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
     title = raw_title[:200] if raw_title else domain
     description = str(metadata.get("description") or metadata.get("ogDescription") or "").strip()[:500]
     raw_links = data.get("links") if isinstance(data.get("links"), list) else []
+    if len(markdown) < reader_chars and not pdf:
+        # Provider-wide links can belong to the omitted part of the page.
+        raw_links = []
 
     links, images = await asyncio.to_thread(_extract_links_and_images, markdown, url, raw_links)
     language = await asyncio.to_thread(detect_language_safe, markdown[:4000])
@@ -227,6 +286,7 @@ async def scrape_url_with_firecrawl(url: str) -> ScrapedPage:
         images=images,
         language=language,
         warnings=warnings,
+        reader_chars=reader_chars,
     )
 
 
@@ -355,7 +415,10 @@ async def ingest_url_source(
     content_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
     owner = {"user_id": user_id, "workspace_id": workspace_id}
 
-    existing = await db.sources.find_one({**owner, "content_hash": content_hash, **unexpired()})
+    existing = await db.sources.find_one(
+        {**owner, "content_hash": content_hash, **unexpired()},
+        {"raw_markdown": 0, "extracted_links": 0, "extracted_images": 0},
+    )
     if existing and is_searchable(existing):
         key = {**owner, "source_id": existing["_id"]}
         counts = await asyncio.gather(*(coll.count_documents(key) for coll in
@@ -463,6 +526,8 @@ async def _publish_url(url, owner, namespace, source_id, content_hash, pending):
         "link_count": len(scraped.links),
         "image_count": len(scraped.images),
         "raw_markdown": scraped.markdown,
+        "reader_chars": scraped.reader_chars,
+        "saved_chars": len(scraped.markdown),
         "extracted_links": scraped.links,
         "extracted_images": scraped.images,
         "wrote_vectors": True,
