@@ -259,3 +259,15 @@
 }
 .sd-account .reset-panel form { text-align: left; }
 .sd-account .reset-panel a { color: var(--blue-deep); font-weight: 600; }
+.sd-account button.google-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: white;
+  color: #1f1f1f;
+  border: 1px solid #747775;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+}

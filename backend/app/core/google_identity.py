@@ -75,7 +75,9 @@ def _verify(payload: GoogleLogin, audience: str) -> dict:
         options={"require": ["exp", "iat", "sub", "iss", "aud", "nonce", "email", "email_verified"],
                  "strict_aud": True},
     )
-    if (claims["nonce"] != payload.nonce or claims.get("azp", audience) != audience
+    presenter = claims.get("azp", audience)
+    android = get_settings().GOOGLE_ANDROID_CLIENT_ID.strip()
+    if (claims["nonce"] != payload.nonce or (presenter != audience and (not android or presenter != android))
             or claims["email_verified"] is not True or not isinstance(claims["email"], str)
             or not isinstance(claims["sub"], str) or not 1 <= len(claims["sub"].strip()) <= 255):
         raise ValueError()

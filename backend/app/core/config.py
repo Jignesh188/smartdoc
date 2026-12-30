@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_ANDROID_CLIENT_ID: str = ""
     PASSWORD_RESET_ORIGIN: str = ""
     GMAIL_SENDER: str = ""
     GMAIL_APP_PASSWORD: str = Field(default="", repr=False)

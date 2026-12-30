@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "SmartDoc",
+    "slug": "samrtdoc",
+    "version": "1.0.1",
+    "platforms": [
+      "android"
+    ],
+    "icon": "./icon.png",
+    "android": {
+      "versionCode": 2,
+      "package": "com.jigneshprajapati.smartdoc",
+      "softwareKeyboardLayoutMode": "resize",
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "owner": "jignesh_prajapati_18",
+    "extra": {
+      "eas": {
+        "projectId": "94432e64-44bd-474d-bdf3-2f7f36644d10"
+      }
+    }
+  }
+}

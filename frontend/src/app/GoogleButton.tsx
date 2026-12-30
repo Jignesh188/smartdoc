@@ -63,6 +63,13 @@ async function post(path: string, proof?: Proof, password?: string) {
   return data;
 }
 
+function GoogleIcon() { return (<svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
+            <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.91c1.7-1.57 2.69-3.88 2.69-6.62Z"/>
+            <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.91-2.26c-.81.54-1.85.86-3.05.86-2.34 0-4.33-1.58-5.04-3.71H.95v2.33A9 9 0 0 0 9 18Z"/>
+            <path fill="#FBBC05" d="M3.96 10.71a5.4 5.4 0 0 1 0-3.42V4.96H.95a9 9 0 0 0 0 8.08Z"/>
+            <path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58A8.65 8.65 0 0 0 9 0 9 9 0 0 0 .95 4.96l3.01 2.33C4.67 5.16 6.66 3.58 9 3.58Z"/>
+          </svg>); }
+
 export function GoogleButton({ disabled, setLoading, setError }: Props) {
   const target = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -71,6 +78,9 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
   const [last, setLast] = useState("");
   const [attempt, restart] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [android, setAndroid] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const pending = useRef("");
   const [link, setLink] = useState<{ proof: Proof; email: string; error?: string } | null>(null);
 
   useEffect(() => {
@@ -108,9 +118,53 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
     setLoading(false);
   }, [setLoading, setError]);
 
+  async function pickAccount() {
+    if (picking || disabled) return;
+    setPicking(true);
+    setError(null);
+    try {
+      const { nonce, client_id } = await post("/challenge");
+      if (!mounted.current) return;
+      if (!nonce || client_id !== clientId) throw new Error();
+      pending.current = nonce;
+      const bridge = (window as Window & { ReactNativeWebView?: { postMessage(value: string): void } }).ReactNativeWebView;
+      if (!bridge) throw new Error();
+      bridge.postMessage("smartdoc-google:" + nonce);
+    } catch {
+      pending.current = "";
+      setPicking(false);
+      setError(unavailable);
+    }
+  }
+
+  useEffect(() => {
+    if (!navigator.userAgent.includes("SmartDocAndroid/2")) return;
+    setAndroid(true);
+    function receive(event: Event) {
+      const result = (event as CustomEvent).detail;
+      if (!pending.current || result?.nonce !== pending.current) return;
+      pending.current = "";
+      setPicking(false);
+      if (result.credential) void submit(result);
+      else if (result.credential !== "") setError(unavailable);
+    }
+    window.addEventListener("smartdoc-google", receive);
+    return () => window.removeEventListener("smartdoc-google", receive);
+  }, [submit, setError]);
+
+  useEffect(() => {
+    if (!picking) return;
+    const timer = setTimeout(() => {
+      pending.current = "";
+      setPicking(false);
+      setError("Google sign-in timed out. Try again.");
+    }, 120000);
+    return () => clearTimeout(timer);
+  }, [picking, setError]);
+
   useEffect(() => {
     const element = target.current;
-    if (!clientId || !element || link) return;
+    if (!clientId || !element || link || navigator.userAgent.includes("SmartDocAndroid/2")) return;
     let active = true;
     let observer: ResizeObserver | undefined;
     let refresh: ReturnType<typeof setTimeout>;
@@ -159,18 +213,19 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
     <div className="google-auth">
       <link rel="preload" as="script" href="https://accounts.google.com/gsi/client" />
       {last === "google" && <span className="last-method">Last used</span>}
-      {!failed && !link && (
+      {android && !link && (
+        <button type="button" className="google-button" disabled={disabled || picking} onClick={pickAccount}>
+          <GoogleIcon />
+          {picking ? "Choose a Google account…" : "Continue with Google"}
+        </button>
+      )}
+      {!android && !failed && !link && (
         <span className="google-wait" role="status" aria-label="Loading Google sign-in">
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
-            <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.91c1.7-1.57 2.69-3.88 2.69-6.62Z"/>
-            <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.91-2.26c-.81.54-1.85.86-3.05.86-2.34 0-4.33-1.58-5.04-3.71H.95v2.33A9 9 0 0 0 9 18Z"/>
-            <path fill="#FBBC05" d="M3.96 10.71a5.4 5.4 0 0 1 0-3.42V4.96H.95a9 9 0 0 0 0 8.08Z"/>
-            <path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58A8.65 8.65 0 0 0 9 0 9 9 0 0 0 .95 4.96l3.01 2.33C4.67 5.16 6.66 3.58 9 3.58Z"/>
-          </svg>
+          <GoogleIcon />
           Continue with Google
         </span>
       )}
-      <div ref={target} hidden={failed} inert={disabled} className="google-button" />
+      {!android && <div ref={target} hidden={failed} inert={disabled} className="google-button" />}
       {failed && <button type="button" disabled={disabled} onClick={() => restart(n => n + 1)}>
         Google sign-in unavailable. Retry
       </button>}
