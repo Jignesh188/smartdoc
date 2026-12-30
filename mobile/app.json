@@ -2,13 +2,13 @@
   "expo": {
     "name": "SmartDoc",
     "slug": "samrtdoc",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "platforms": [
       "android"
     ],
     "icon": "./icon.png",
     "android": {
-      "versionCode": 2,
+      "versionCode": 3,
       "package": "com.jigneshprajapati.smartdoc",
       "softwareKeyboardLayoutMode": "resize",
       "blockedPermissions": [

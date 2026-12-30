@@ -4,10 +4,11 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { WebView } from 'react-native-webview';
 import { requireOptionalNativeModule } from 'expo';
+import { googleNonce, origin } from './googleBridge';
 
 const google = requireOptionalNativeModule('SmartDocGoogle');
 
-const site = 'https://smartdoc-m52p.vercel.app/';
+const site = origin + '/';
 const source = { uri: site };
 
 export default function App() {
@@ -15,9 +16,8 @@ export default function App() {
   const back = useRef(false);
   const signingIn = useRef(false);
   async function handleMessage({ nativeEvent: { url, data } }) {
-    if (!google || signingIn.current || !url.startsWith(site) ||
-        !/^smartdoc-google:[A-Za-z0-9_-]{43}$/.test(data)) return;
-    const nonce = data.split(':')[1];
+    const nonce = googleNonce(url, data);
+    if (!google || signingIn.current || !nonce) return;
     signingIn.current = true;
     let credential = null;
     try {
@@ -28,7 +28,7 @@ export default function App() {
       signingIn.current = false;
     }
     browser.current?.injectJavaScript(`
-      if (location.origin === 'https://smartdoc-m52p.vercel.app' &&
+      if (location.origin === '${origin}' &&
           ['/login','/register'].includes(location.pathname)) {
         window.dispatchEvent(new CustomEvent('smartdoc-google', {
           detail: ${JSON.stringify({ nonce, credential })}
