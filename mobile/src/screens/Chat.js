@@ -280,7 +280,7 @@ export default function Chat({
           marginBottom: 10,
         }}
       >
-        {depth === "Deep" && <DeepLight draft={draft} />}
+        {depth === "Deep" && <DeepLight />}
         {source && (
           <Tap onPress={clear} style={{ ...row, gap: 6 }}>
             <Icon name="file-text" size={16} />

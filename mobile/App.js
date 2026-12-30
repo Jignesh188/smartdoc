@@ -30,7 +30,7 @@ import Library from "./src/screens/Library";
 import Dock from "./src/components/Dock";
 import { Icon, Tap, Sheet, Item, Button } from "./src/components/UI";
 
-const levels = { Quick: 3, Balanced: 6, Deep: 8 };
+import { levels, depthKey, restoreDepth } from "./src/services/depth";
 export default function App() {
   const [user, setUser] = useState(null),
     [spaces, setSpaces] = useState([]),
@@ -62,10 +62,10 @@ export default function App() {
   const theme = dark ? darkTheme : lightTheme;
   const { row, c, small } = theme;
   useEffect(() => {
-    Storage.multiGet(["appearance", "depth"])
-      .then(([[, theme], [, level]]) => {
+    Storage.multiGet(["appearance", depthKey, "depth"])
+      .then(([[, theme], [, level], [, legacy]]) => {
         if (["Light", "Dark", "System"].includes(theme)) setAppearance(theme);
-        if (Object.hasOwn(levels, level)) setDepth(level);
+        setDepth(restoreDepth(level, legacy));
       })
       .catch(() => {});
     return () => controller.current?.abort();
@@ -772,7 +772,7 @@ export default function App() {
                 icon="sliders"
                 onPress={() => {
                   setDepth(l);
-                  persist("depth", l);
+                  persist(depthKey, l);
                   close();
                 }}
               />

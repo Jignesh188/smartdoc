@@ -182,3 +182,21 @@ test("gallery merges multiple batches from one document", async (t) => {
   );
   assert.equal((await api.gallery("w"))[0].images.length, 201);
 });
+
+import { restoreDepth, levels } from "./src/services/depth.js";
+test("upgrade recovers from saved Deep without clearing unrelated storage", () => {
+  assert.equal(restoreDepth(null, "Deep"), "Balanced");
+  assert.equal(restoreDepth(null, "Quick"), "Quick");
+  assert.equal(restoreDepth(null, null), "Balanced");
+  assert.equal(restoreDepth("__proto__", "Deep"), "Balanced");
+});
+test("new selections survive restarts and preserve retrieval settings", () => {
+  for (const [mode, count] of [
+    ["Quick", 3],
+    ["Balanced", 6],
+    ["Deep", 8],
+  ]) {
+    assert.equal(restoreDepth(mode, "Deep"), mode);
+    assert.equal(levels[mode], count);
+  }
+});
