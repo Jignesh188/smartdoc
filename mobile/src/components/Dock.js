@@ -1,8 +1,9 @@
 import React from "react";
 import { View, Text } from "react-native";
 import { Tap, Icon } from "./UI";
-import { row, c } from "../theme";
+import { useTheme } from "../theme";
 export default function Dock({ tab, go, start }) {
+  const { c, small, title, card, field, row } = useTheme();
   return (
     <View style={{ ...row, gap: 10, paddingBottom: 8 }}>
       <View
@@ -10,7 +11,7 @@ export default function Dock({ tab, go, start }) {
           ...row,
           flex: 1,
           padding: 6,
-          backgroundColor: "white",
+          backgroundColor: c.surface,
           borderWidth: 1,
           borderColor: c.line,
           borderRadius: 36,
@@ -36,14 +37,18 @@ export default function Dock({ tab, go, start }) {
                 gap: 6,
                 flex: active ? 2.1 : 1,
                 paddingVertical: 13,
-                backgroundColor: active ? c.ink : "white",
+                backgroundColor: active ? c.ink : c.surface,
                 borderRadius: 26,
               }}
             >
-              <Icon size={18} name={icon} color={active ? "white" : c.muted} />
+              <Icon
+                size={18}
+                name={icon}
+                color={active ? c.surface : c.muted}
+              />
               {active && (
                 <Text
-                  style={{ color: "white", fontWeight: "600", fontSize: 12 }}
+                  style={{ color: c.surface, fontWeight: "600", fontSize: 12 }}
                 >
                   {label}
                 </Text>
@@ -57,7 +62,7 @@ export default function Dock({ tab, go, start }) {
         onPress={start}
         style={{ padding: 17, backgroundColor: c.ink, borderRadius: 32 }}
       >
-        <Icon name="edit-3" color="white" />
+        <Icon name="edit-3" color={c.surface} />
       </Tap>
     </View>
   );

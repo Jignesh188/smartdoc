@@ -1,3 +1,4 @@
+import * as Haptics from "expo-haptics";
 import React from "react";
 import {
   Text,
@@ -8,19 +9,25 @@ import {
   KeyboardAvoidingView,
 } from "react-native";
 import Feather from "@expo/vector-icons/Feather";
-import { c, row, title, small } from "../theme";
-export const Icon = ({ name, size = 20, color = c.ink }) => (
-  <Feather name={name} size={size} color={color} />
-);
+import { useTheme } from "../theme";
+export function Icon({ name, size = 20, color }) {
+  const { c, small, title, card, field, row } = useTheme();
+  return <Feather name={name} size={size} color={color || c.ink} />;
+}
 export function Tap({ children, style, ...props }) {
+  const { c, small, title, card, field, row } = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
       hitSlop={3}
       {...props}
+      onPressIn={() => Haptics.selectionAsync().catch(() => {})}
       style={({ pressed }) => [
         style,
-        { opacity: props.disabled ? 0.5 : pressed ? 0.65 : 1 },
+        {
+          transform: [{ scale: pressed ? 0.96 : 1 }],
+          opacity: props.disabled ? 0.5 : pressed ? 0.65 : 1,
+        },
       ]}
     >
       {children}
@@ -28,12 +35,13 @@ export function Tap({ children, style, ...props }) {
   );
 }
 export function Button({ label, onPress, light, disabled }) {
+  const { c, small, title, card, field, row } = useTheme();
   return (
     <Tap
       disabled={disabled}
       onPress={onPress}
       style={{
-        backgroundColor: light ? "white" : c.ink,
+        backgroundColor: light ? c.surface : c.ink,
         borderRadius: 28,
         borderWidth: 1,
         borderColor: light ? c.line : c.ink,
@@ -45,7 +53,7 @@ export function Button({ label, onPress, light, disabled }) {
         style={{
           fontSize: 16,
           fontWeight: "600",
-          color: light ? c.ink : "white",
+          color: light ? c.ink : c.surface,
         }}
       >
         {label}
@@ -53,7 +61,8 @@ export function Button({ label, onPress, light, disabled }) {
     </Tap>
   );
 }
-export function Item({ icon, label, detail, onPress, selected }) {
+export function Item({ icon, label, detail, onPress, selected, action }) {
+  const { c, small, title, card, field, row } = useTheme();
   return (
     <Tap
       onPress={onPress}
@@ -62,14 +71,14 @@ export function Item({ icon, label, detail, onPress, selected }) {
         gap: 13,
         padding: 13,
         borderRadius: 18,
-        backgroundColor: selected ? c.peach : "white",
+        backgroundColor: selected ? c.peach : c.surface,
       }}
     >
       <View
         style={{
           padding: 11,
           borderRadius: 15,
-          backgroundColor: selected ? "white" : c.paper,
+          backgroundColor: selected ? c.surface : c.paper,
         }}
       >
         <Icon name={icon} color={selected ? c.rust : c.ink} />
@@ -87,15 +96,18 @@ export function Item({ icon, label, detail, onPress, selected }) {
           </Text>
         )}
       </View>
-      <Icon
-        name={selected ? "check" : "chevron-right"}
-        size={17}
-        color={c.muted}
-      />
+      {action || (
+        <Icon
+          name={selected ? "check" : "chevron-right"}
+          size={17}
+          color={c.muted}
+        />
+      )}
     </Tap>
   );
 }
 export function Sheet({ heading, close, children }) {
+  const { c, small, title, card, field, row } = useTheme();
   return (
     <Modal transparent animationType="slide" onRequestClose={close}>
       <KeyboardAvoidingView
@@ -129,7 +141,7 @@ export function Sheet({ heading, close, children }) {
               accessibilityLabel="Close"
               style={{
                 padding: 10,
-                backgroundColor: "white",
+                backgroundColor: c.surface,
                 borderRadius: 24,
               }}
             >

@@ -1,12 +1,14 @@
+import { Field } from "../components/Fields";
 import React, { useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { requireOptionalNativeModule } from "expo";
 import { request } from "../services/api";
 import { Sheet, Button, Tap } from "../components/UI";
-import { field, small, c } from "../theme";
+import { useTheme } from "../theme";
 
 const google = requireOptionalNativeModule("SmartDocGoogle");
 export default function Auth({ close, success, reason }) {
+  const { c, small, title, card, field, row } = useTheme();
   const [mode, setMode] = useState("login"),
     [name, setName] = useState(""),
     [email, setEmail] = useState(""),
@@ -14,10 +16,13 @@ export default function Auth({ close, success, reason }) {
     [link, setLink] = useState(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [resetURL, setResetURL] = useState("");
+  const reset = mode === "reset-password";
   const register = mode === "register",
     forgot = mode === "forgot-password";
   function switchTo(next) {
     setMode(next);
+    setResetURL("");
     setError("");
     setPassword("");
     setLink(null);
@@ -28,6 +33,16 @@ export default function Auth({ close, success, reason }) {
     setError("");
     try {
       let result;
+      if (reset) {
+        const token = resetURL.trim().split("#").pop();
+        if (!/^usr_[a-f0-9]{16}\.[A-Za-z0-9_-]{43}$/.test(token))
+          throw Error("Paste the full reset link from your email.");
+        await request("/auth/reset-password", { token, password });
+        setResetURL("");
+        switchTo("login");
+        setError("Password updated. Sign in again.");
+        return;
+      }
       if (useGoogle || link) {
         let proof = link?.proof;
         if (!proof) {
@@ -71,13 +86,15 @@ export default function Auth({ close, success, reason }) {
   return (
     <Sheet
       heading={
-        link
-          ? "Link your account"
-          : forgot
-            ? "Reset password"
-            : register
-              ? "Create account"
-              : "Sign in to SmartDoc"
+        reset
+          ? "Set a new password"
+          : link
+            ? "Link your account"
+            : forgot
+              ? "Reset password"
+              : register
+                ? "Create account"
+                : "Sign in to SmartDoc"
       }
       close={() => {
         if (!busy) close();
@@ -90,7 +107,16 @@ export default function Auth({ close, success, reason }) {
             ? "We’ll email you a reset link."
             : reason}
       </Text>
-      {!link && !forgot && google && (
+      {reset && (
+        <Field
+          placeholder="Reset link from email"
+          secureTextEntry
+          autoCapitalize="none"
+          value={resetURL}
+          onChangeText={setResetURL}
+        />
+      )}
+      {!reset && !link && !forgot && google && (
         <>
           <Button
             light
@@ -102,17 +128,15 @@ export default function Auth({ close, success, reason }) {
         </>
       )}
       {!link && register && (
-        <TextInput
-          style={field}
+        <Field
           placeholder="Full name"
           autoComplete="name"
           value={name}
           onChangeText={setName}
         />
       )}
-      {!link && (
-        <TextInput
-          style={field}
+      {!reset && !link && (
+        <Field
           placeholder="Email address"
           autoCapitalize="none"
           keyboardType="email-address"
@@ -122,12 +146,11 @@ export default function Auth({ close, success, reason }) {
         />
       )}
       {!forgot && (
-        <TextInput
-          style={field}
-          placeholder="Password"
+        <Field
+          placeholder={reset ? "New password" : "Password"}
           secureTextEntry
           autoCapitalize="none"
-          autoComplete={register ? "new-password" : "current-password"}
+          autoComplete={register || reset ? "new-password" : "current-password"}
           value={password}
           onChangeText={setPassword}
         />
@@ -145,32 +168,39 @@ export default function Auth({ close, success, reason }) {
       <Button
         disabled={busy}
         label={
-          busy
-            ? "Please wait…"
-            : link
-              ? "Link account"
-              : register
-                ? "Create account"
-                : forgot
-                  ? "Send reset link"
-                  : "Sign in"
+          reset
+            ? "Update password"
+            : busy
+              ? "Please wait…"
+              : link
+                ? "Link account"
+                : register
+                  ? "Create account"
+                  : forgot
+                    ? "Send reset link"
+                    : "Sign in"
         }
         onPress={() => submit()}
       />
       <View style={{ gap: 6, alignItems: "center" }}>
+        {!register && !link && !reset && (
+          <Tap disabled={busy} onPress={() => switchTo("reset-password")}>
+            <Text style={{ ...small, padding: 8 }}>Use a reset link</Text>
+          </Tap>
+        )}
         <Tap
           disabled={busy}
           onPress={() =>
-            switchTo(register || forgot || link ? "login" : "register")
+            switchTo(reset || register || forgot || link ? "login" : "register")
           }
         >
           <Text style={{ padding: 10, color: c.rust, fontWeight: "600" }}>
-            {register || forgot || link
+            {reset || register || forgot || link
               ? "Back to sign in"
               : "Create an account"}
           </Text>
         </Tap>
-        {!register && !forgot && !link && (
+        {!reset && !register && !forgot && !link && (
           <Tap disabled={busy} onPress={() => switchTo("forgot-password")}>
             <Text style={{ ...small, padding: 8 }}>Forgot password?</Text>
           </Tap>

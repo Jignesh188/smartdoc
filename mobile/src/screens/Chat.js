@@ -1,3 +1,8 @@
+import { Suggestions } from "../components/Suggestions";
+import { Reading } from "../components/Reading";
+import { DeepLight } from "../components/DeepLight";
+import { Voice } from "../components/Voice";
+import { Mark } from "../components/Fields";
 import React, { useRef } from "react";
 import {
   View,
@@ -8,7 +13,7 @@ import {
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Clipboard from "expo-clipboard";
-import { c, row, small, title, card } from "../theme";
+import { useTheme } from "../theme";
 import { Tap, Icon } from "../components/UI";
 
 const actions = [
@@ -18,6 +23,7 @@ const actions = [
   ["help-circle", "Ask a question", "Explore a topic"],
 ];
 function Welcome({ select, user }) {
+  const { c, small, title, card, field, row } = useTheme();
   return (
     <View style={{ gap: 22, paddingTop: 14 }}>
       <View>
@@ -44,10 +50,12 @@ function Welcome({ select, user }) {
             <LinearGradient
               colors={
                 i === 0
-                  ? ["#FFEEE0", "#FFD0AC"]
+                  ? c.dark
+                    ? ["#58321F", "#432616"]
+                    : ["#FFEEE0", "#FFD0AC"]
                   : i === 3
                     ? ["#34312F", "#181716"]
-                    : ["#FFFFFF", "#F1F0EB"]
+                    : [c.surface, c.dark ? "#312F2B" : "#F1F0EB"]
               }
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 1 }}
@@ -69,7 +77,7 @@ function Welcome({ select, user }) {
                   style={{
                     padding: 10,
                     borderRadius: 14,
-                    backgroundColor: i === 3 ? "#FFFFFF21" : "white",
+                    backgroundColor: i === 3 ? "#FFFFFF21" : c.surface,
                   }}
                 >
                   <Icon
@@ -110,6 +118,7 @@ function Welcome({ select, user }) {
   );
 }
 function Message({ item, cite }) {
+  const { c, small, title, card, field, row } = useTheme();
   const mine = item.role === "user";
   return (
     <View
@@ -118,14 +127,14 @@ function Message({ item, cite }) {
         alignSelf: mine ? "flex-end" : "flex-start",
         maxWidth: mine ? "87%" : "100%",
         borderColor: mine ? "#FFDEC7" : c.line,
-        backgroundColor: mine ? c.peach : "white",
+        backgroundColor: mine ? c.peach : c.surface,
         gap: 10,
       }}
     >
       {!mine && (
         <View style={{ ...row, gap: 7 }}>
-          <Icon name="zap" size={16} color={c.orange} />
-          <Text style={{ fontWeight: "700" }}>smartdoc</Text>
+          <Mark size={20} />
+          <Text style={{ color: c.ink, fontWeight: "700" }}>smartdoc</Text>
           <View style={{ flex: 1 }} />
           <Tap
             accessibilityLabel="Copy answer"
@@ -135,18 +144,22 @@ function Message({ item, cite }) {
           </Tap>
         </View>
       )}
-      <Text selectable style={{ fontSize: 16, lineHeight: 24, color: c.ink }}>
-        {item.content.split(/(\*\*[^*]+\*\*)/g).map((s, i) =>
-          i % 2 ? (
-            <Text key={i} style={{ fontWeight: "700" }}>
-              {s.slice(2, -2)}
-            </Text>
-          ) : (
-            s
-          ),
-        )}
-      </Text>
-      {item.citations?.map((ref, i) => (
+      {mine ? (
+        <Text selectable style={{ color: c.ink, lineHeight: 24, fontSize: 16 }}>
+          {item.content}
+        </Text>
+      ) : (
+        <Reading text={item.content} refs={item.citations} cite={cite} />
+      )}
+      {(item.citations?.length
+        ? item.citations
+        : (item.retrieved_chunks || []).map((x, i) => ({
+            ...x,
+            index: i + 1,
+            title: x.source_title,
+            snippet: x.content_preview || "",
+          }))
+      ).map((ref, i) => (
         <Tap
           key={i}
           style={{
@@ -170,6 +183,11 @@ function Message({ item, cite }) {
 }
 export default function Chat({
   items,
+  space,
+  choose,
+  progress,
+  stop,
+  older,
   user,
   draft,
   setDraft,
@@ -182,6 +200,10 @@ export default function Chat({
   source,
   clear,
 }) {
+  const { c, small, title, card, field, row } = useTheme();
+  const [active, setActive] = React.useState(false);
+  const last = useRef(null);
+  const keepPosition = useRef(false);
   const scroll = useRef(),
     input = useRef();
   function select(i) {
@@ -199,22 +221,66 @@ export default function Chat({
         contentContainerStyle={{ paddingVertical: 12, gap: 14 }}
         showsVerticalScrollIndicator={false}
         onContentSizeChange={() => {
-          if (items.length) scroll.current?.scrollToEnd();
+          const id = items.at(-1)?.id;
+          if (!keepPosition.current && (progress || id !== last.current))
+            scroll.current?.scrollToEnd();
+          last.current = id;
+          keepPosition.current = false;
         }}
       >
+        {older && (
+          <Tap
+            disabled={!!busy}
+            onPress={() => {
+              keepPosition.current = true;
+              older();
+            }}
+          >
+            <Text style={{ ...small, textAlign: "center", padding: 8 }}>
+              Load earlier messages
+            </Text>
+          </Tap>
+        )}
         {items.length ? (
           items.map((m) => <Message key={m.id} item={m} cite={cite} />)
-        ) : (
+        ) : progress ? null : (
           <Welcome user={user} select={select} />
+        )}
+        {progress && (
+          <>
+            <Message item={{ role: "user", content: progress.question }} />
+            {!!progress.text && (
+              <Text
+                selectable
+                style={{ color: c.ink, fontSize: 16, lineHeight: 24 }}
+              >
+                {progress.text}
+              </Text>
+            )}
+          </>
         )}
         {busy && (
           <View style={{ ...row, gap: 8 }}>
             <ActivityIndicator color={c.orange} />
-            <Text style={small}>{busy}</Text>
+            <Text style={small}>
+              {progress?.text ? "Writing answer…" : busy}
+            </Text>
           </View>
         )}
       </ScrollView>
-      <View style={{ ...card, padding: 12, gap: 6, marginBottom: 10 }}>
+      {!busy && !active && (
+        <Suggestions {...{ draft, setDraft, space, choose, attach }} />
+      )}
+      <View
+        style={{
+          ...card,
+          overflow: "hidden",
+          padding: 10,
+          gap: 6,
+          marginBottom: 10,
+        }}
+      >
+        {depth === "Deep" && <DeepLight draft={draft} />}
         {source && (
           <Tap onPress={clear} style={{ ...row, gap: 6 }}>
             <Icon name="file-text" size={16} />
@@ -227,8 +293,10 @@ export default function Chat({
         <TextInput
           ref={input}
           multiline
-          editable={!busy}
-          placeholder="Ask about your sources…"
+          editable={!busy && !active}
+          placeholder={
+            active ? "Listening…" : "Ask a question · @ sources · / prompts"
+          }
           placeholderTextColor={c.muted}
           maxLength={4000}
           value={draft}
@@ -241,28 +309,35 @@ export default function Chat({
             color: c.ink,
           }}
         />
-        <View style={{ ...row, gap: 10 }}>
+        <View style={{ ...row, gap: 2 }}>
           <Tap
-            disabled={!!busy}
+            disabled={!!busy || active}
             onPress={attach}
             accessibilityLabel="Attach PDF"
             style={{ padding: 11, borderRadius: 24, backgroundColor: c.paper }}
           >
             <Icon name="paperclip" />
           </Tap>
-          <Tap onPress={changeDepth} style={{ ...row, gap: 6, padding: 9 }}>
-            <Icon name="sliders" size={15} />
-            <Text style={small}>{depth}</Text>
-            <Icon name="chevron-down" size={14} />
-          </Tap>
+          {!active && (
+            <Tap onPress={changeDepth} style={{ ...row, gap: 6, padding: 9 }}>
+              <Icon name="sliders" size={15} />
+              <Text style={small}>{depth}</Text>
+              <Icon name="chevron-down" size={14} />
+            </Tap>
+          )}
           <View style={{ flex: 1 }} />
+          <Voice {...{ draft, setDraft, active, setActive }} busy={!!busy} />
           <Tap
-            accessibilityLabel="Send question"
-            disabled={!!busy || !draft.trim()}
-            onPress={send}
+            accessibilityLabel={progress ? "Stop response" : "Send question"}
+            disabled={!progress && (active || !!busy || !draft.trim())}
+            onPress={progress ? stop : send}
             style={{ backgroundColor: c.orange, padding: 11, borderRadius: 24 }}
           >
-            <Icon name="arrow-up" color="white" size={22} />
+            <Icon
+              name={progress ? "square" : "arrow-up"}
+              color={c.surface}
+              size={22}
+            />
           </Tap>
         </View>
       </View>
