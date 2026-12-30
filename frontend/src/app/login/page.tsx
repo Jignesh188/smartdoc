@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Eye, EyeOff, ArrowUpRight } from "lucide-react";
 import { GoogleButton } from "../GoogleButton";
 import { AccountLayout } from "../AccountLayout";
-import { getApiUrl, passwordTooLong } from "@/lib/auth";
+import { getApiUrl, passwordTooLong, rememberSignIn } from "@/lib/auth";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -70,6 +70,7 @@ export default function LoginPage() {
         throw new Error(detail);
       }
 
+      rememberSignIn("password");
       window.location.replace("/workspace");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to sign in.");
@@ -104,7 +105,10 @@ export default function LoginPage() {
           />
         </label>
         <div>
-          <label htmlFor="password">Password</label>
+          <div className="password-heading">
+            <label htmlFor="password">Password</label>
+            <Link href="/forgot-password">Forgot password?</Link>
+          </div>
           <div className="secret">
             <input
               id="password"

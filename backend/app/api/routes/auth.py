@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -27,7 +27,10 @@ from app.core.security import (
 )
 from app.core.vector_store import pinecone_manager
 from app.models.collections import Collections
-from app.models.schemas import AuthResponse, LoginRequest, RegisterRequest, UserOut
+from app.models.schemas import (
+    AuthResponse, CreatePassword, EmailRequest, LoginRequest, RegisterRequest, ResetPassword, UserOut,
+)
+from app.services.password_recovery import queue_reset_email, reset_filter, validate_mail_config
 
 logger = get_logger("auth_route")
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -36,6 +39,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 def _to_user_out(doc: dict[str, Any]) -> UserOut:
     return UserOut(
         id=doc["_id"],
+        has_password=doc.get("has_password", bool(doc.get("password_hash"))),
         email=doc["email"],
         full_name=doc["full_name"],
         preferred_language=doc.get("preferred_language", "auto"),
@@ -175,7 +179,7 @@ async def google_login(payload: GoogleLogin, request: Request, response: Respons
         raise HTTPException(409, conflict) from None
     if not user:
         raise HTTPException(409, conflict)
-    token = await create_auth_session(user_id=user["_id"], email=user["email"])
+    token = await create_auth_session(user["_id"], user["email"], user.get("auth_version", 0))
     await refund_rate_limits(limits)
     set_auth_cookie(response, token)
     return AuthResponse(user=_to_user_out(user))
@@ -210,10 +214,60 @@ async def login(payload: LoginRequest, request: Request, response: Response) -> 
 
     # Only failed sign-ins count against the two login limits.
     await refund_rate_limits([ip_key, account_key])
-    token = await create_auth_session(user_id=user["_id"], email=user["email"])
+    token = await create_auth_session(user["_id"], user["email"], user.get("auth_version", 0))
     logger.info("User signed in user_id=%s", user["_id"])
     set_auth_cookie(response, token)
     return AuthResponse(user=_to_user_out(user))
+
+
+@router.post("/forgot-password", status_code=202)
+async def forgot_password(payload: EmailRequest, request: Request, tasks: BackgroundTasks):
+    await rate_limit_ip(request, "auth_forgot", max_requests=10, window_seconds=900)
+    await enforce_rate_limit("auth_forgot_acct", payload.email, max_requests=3, window_seconds=900)
+    validate_mail_config()
+    # Account lookup and delivery run after the same response for every address.
+    tasks.add_task(queue_reset_email, payload.email)
+    return {"status": "accepted"}
+
+
+@router.post("/reset-password")
+async def reset_password(payload: ResetPassword, request: Request):
+    await rate_limit_ip(request, "auth_reset", max_requests=15, window_seconds=900)
+    users = mongo_manager.db[Collections.USERS]
+    invalid = HTTPException(400, "This link is invalid or expired. Request a new link.")
+    if not await users.find_one(reset_filter(payload.token), {"_id": 1}):
+        raise invalid
+    hashed = await asyncio.to_thread(hash_password, payload.password)
+    result = await users.update_one(reset_filter(payload.token), {
+        "$set": {"password_hash": hashed, "updated_at": datetime.now(timezone.utc)},
+        "$unset": {"password_reset": ""},
+        "$inc": {"auth_version": 1},
+    })
+    if not result.modified_count:
+        raise invalid
+    return {"status": "reset"}
+
+
+@router.post("/create-password")
+async def create_password(payload: CreatePassword, current_user: dict[str, Any] = Depends(get_current_user)):
+    uid = current_user["_id"]
+    await enforce_rate_limit("auth_create_password", uid, max_requests=5, window_seconds=900)
+    now = datetime.now(timezone.utc)
+    created = current_user.get("_auth_created")
+    if current_user.get("has_password") and current_user.get("google_sub"):
+        raise HTTPException(409, "This account already has a password.")
+    if (uid != payload.user_id or not current_user.get("google_sub") or not created
+            or now - created.replace(tzinfo=timezone.utc) > timedelta(minutes=15)):
+        raise HTTPException(400, "Sign in again with Google before creating a password.")
+    hashed = await asyncio.to_thread(hash_password, payload.password)
+    result = await mongo_manager.db[Collections.USERS].update_one(
+        {"_id": uid, "google_sub": current_user["google_sub"], "password_hash": None,
+         "is_active": {"$ne": False}},
+        {"$set": {"password_hash": hashed, "updated_at": now}},
+    )
+    if not result.modified_count:
+        raise HTTPException(409, "Password setup is no longer available. Refresh your profile.")
+    return {"status": "created"}
 
 
 @router.post("/refresh", response_model=AuthResponse)

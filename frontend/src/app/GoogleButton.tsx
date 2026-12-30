@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getApiUrl, passwordTooLong } from "@/lib/auth";
+import { getApiUrl, passwordTooLong, rememberSignIn } from "@/lib/auth";
 
 const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim();
 const unavailable = "Google sign-in is unavailable. Retry or use email and password.";
@@ -68,12 +68,14 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const busy = useRef(false);
   const mounted = useRef(false);
+  const [last, setLast] = useState("");
   const [attempt, restart] = useState(0);
   const [failed, setFailed] = useState(false);
   const [link, setLink] = useState<{ proof: Proof; email: string; error?: string } | null>(null);
 
   useEffect(() => {
     mounted.current = true;
+    try { setLast(localStorage.getItem("smartdoc.lastSignIn") || ""); } catch { /* Optional hint. */ }
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => { busy.current = disabled; }, [disabled]);
@@ -92,6 +94,7 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
       if (data.link_required) {
         setLink({ proof, email: data.email, error: password ? data.detail : undefined });
       } else if (data.user) {
+        rememberSignIn("google");
         window.location.replace("/workspace");
         return;
       } else throw new Error(unavailable);
@@ -130,7 +133,7 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
         width = next;
         container.replaceChildren();
         google.renderButton(container, {
-          type: "standard", text: "continue_with", theme: "filled_black",
+          type: "standard", text: "continue_with", theme: "outline",
           size: "large", shape: "rectangular", logo_alignment: "left", width,
         });
       };
@@ -154,11 +157,24 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
   if (!clientId) return null;
   return (
     <div className="google-auth">
+      <link rel="preload" as="script" href="https://accounts.google.com/gsi/client" />
+      {last === "google" && <span className="last-method">Last used</span>}
+      {!failed && !link && (
+        <span className="google-wait" role="status" aria-label="Loading Google sign-in">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18">
+            <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.91c1.7-1.57 2.69-3.88 2.69-6.62Z"/>
+            <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.91-2.26c-.81.54-1.85.86-3.05.86-2.34 0-4.33-1.58-5.04-3.71H.95v2.33A9 9 0 0 0 9 18Z"/>
+            <path fill="#FBBC05" d="M3.96 10.71a5.4 5.4 0 0 1 0-3.42V4.96H.95a9 9 0 0 0 0 8.08Z"/>
+            <path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58A8.65 8.65 0 0 0 9 0 9 9 0 0 0 .95 4.96l3.01 2.33C4.67 5.16 6.66 3.58 9 3.58Z"/>
+          </svg>
+          Continue with Google
+        </span>
+      )}
       <div ref={target} hidden={failed} inert={disabled} className="google-button" />
       {failed && <button type="button" disabled={disabled} onClick={() => restart(n => n + 1)}>
         Google sign-in unavailable. Retry
       </button>}
-      <div className="google-divider">or</div>
+      <div className="google-divider">{last === "password" ? "Email and password (last used)" : "or"}</div>
       {link && (
         <dialog ref={dialog} aria-labelledby="google-link-title"
           onCancel={event => { if (disabled) event.preventDefault(); else setLink(null); }}>
@@ -184,6 +200,7 @@ export function GoogleButton({ disabled, setLoading, setError }: Props) {
             void submit(link.proof, input.value);
             input.value = "";
           }}>Link and sign in</button>
+          <a href="/forgot-password">Forgot password?</a>
           <button type="button" disabled={disabled} onClick={() => setLink(null)}>Cancel</button>
         </dialog>
       )}

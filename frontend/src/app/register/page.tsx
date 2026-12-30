@@ -6,7 +6,7 @@ import { Check, Circle, Eye, EyeOff, ArrowUpRight } from "lucide-react";
 import { GoogleButton } from "../GoogleButton";
 import { AccountLayout } from "../AccountLayout";
 import { PolicyLinks } from "../PolicyLinks";
-import { getApiUrl, passwordTooLong } from "@/lib/auth";
+import { getApiUrl, passwordTooLong, rememberSignIn } from "@/lib/auth";
 
 export default function RegisterPage() {
   const [fullName, setFullName] = useState("");
@@ -83,6 +83,7 @@ export default function RegisterPage() {
         throw new Error(detail);
       }
 
+      rememberSignIn("password");
       window.location.replace("/workspace");
     } catch (err) {
       setError(

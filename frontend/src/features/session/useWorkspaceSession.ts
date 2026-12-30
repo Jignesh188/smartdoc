@@ -97,7 +97,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
       activeRequest.current = null;
       clearAllCache();
       setAuthChecking(true);
-      window.location.replace("/login");
+      window.location.replace("/");
     };
     const controller = new AbortController();
     const { signal } = controller;
@@ -156,6 +156,7 @@ export function useWorkspaceSession(activeRequest: React.RefObject<AbortControll
 
   return {
     user,
+    passwordCreated: () => setUser(prev => prev && { ...prev, has_password: true }),
     workspaces,
     workspace,
     authChecking,

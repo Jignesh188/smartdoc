@@ -164,6 +164,7 @@ export default function WorkspacePage() {
 
   const {
     user,
+    passwordCreated,
     workspaces,
     workspace,
     authChecking,
@@ -709,6 +710,7 @@ export default function WorkspacePage() {
         )}
         {activeView === "settings" && (
           <WorkspaceSettings
+            onPasswordCreated={passwordCreated}
             appearance={appearance}
             chooseAppearance={chooseAppearance}
             user={user}

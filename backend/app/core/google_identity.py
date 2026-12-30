@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from app.core.config import get_settings
 from app.core.database import mongo_manager
 from app.models.collections import Collections
-from app.models.schemas import Credentials
+from app.models.schemas import EmailRequest
 
 _keys = jwt.PyJWKClient("https://www.googleapis.com/oauth2/v3/certs", timeout=6)
 _cookie = "smartdoc_google_browser"
@@ -79,7 +79,7 @@ def _verify(payload: GoogleLogin, audience: str) -> dict:
             or claims["email_verified"] is not True or not isinstance(claims["email"], str)
             or not isinstance(claims["sub"], str) or not 1 <= len(claims["sub"].strip()) <= 255):
         raise ValueError()
-    claims["email"] = Credentials.normalize_email(claims["email"])
+    claims["email"] = EmailRequest.normalize_email(claims["email"])
     if not 5 <= len(claims["email"]) <= 160:
         raise ValueError()
     return claims

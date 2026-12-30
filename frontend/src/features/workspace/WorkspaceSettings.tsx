@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { LogOut, Monitor, Moon, Plus, Sun, Trash2 } from "lucide-react";
+import { PasswordForm } from "@/components/PasswordForm";
 import KeyReveal from "@/components/rb/KeyReveal";
 import JellyRadio from "@/components/rb/JellyRadio";
 import type { UserProfile, WorkspaceItem } from "@/types";
 
 interface Props {
+  onPasswordCreated: () => void;
   appearance: ThemeChoice;
   chooseAppearance: (theme: ThemeChoice) => void;
   user: UserProfile | null;
@@ -29,6 +31,7 @@ const THEME_OPTIONS = [
 type ThemeChoice = (typeof THEME_OPTIONS)[number]["id"];
 
 export function WorkspaceSettings({
+  onPasswordCreated,
   appearance,
   chooseAppearance,
   user,
@@ -91,6 +94,17 @@ export function WorkspaceSettings({
           ))}
         </div>
       </div>
+
+      {user?.has_password === false && (
+        <div className="card sf8-card">
+          <h3>Create a password</h3>
+          <p>Optional. Sign in with your email and password or keep using Google.</p>
+          <PasswordForm userId={user.id} onSuccess={() => {
+            onPasswordCreated();
+            onNotify?.("Password created", "You can now use Google or your password.");
+          }} />
+        </div>
+      )}
 
       <div className="card sf8-card">
         <h3>AI & reading preferences</h3>

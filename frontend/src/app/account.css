@@ -116,7 +116,19 @@
 .sd-account .account-policies:empty { display: none; }
 .sd-account .account-policies a + a { margin-left: 16px; }
 .sd-account form a { color: var(--blue-deep); font-weight: 600; }
-.sd-account form a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sd-account :is(form, .reset-panel) a {
+  text-decoration: none;
+  transition: color .15s, background-color .15s;
+}
+.sd-account :is(form, .reset-panel) a:hover {
+  text-decoration: none;
+  color: var(--blue);
+}
+.sd-account a:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
 .sd-account .hero-pix { top: 16%; right: 19%; }
 .sd-account .hero-deco--r { top: 43%; }
 .sd-account .hero-deco--l { top: 47%; }
@@ -134,8 +146,80 @@
   .sd-account .rules span { gap: 4px; }
 }
 
-.sd-account .google-auth { min-width: 0; text-align: center; }
-.sd-account .google-button { width: 100%; min-height: 40px; }
+.sd-account .google-auth { position: relative; min-width: 0; text-align: center; color-scheme: light; }
+.sd-account .google-wait {
+  position: absolute;
+  inset: 0 0 auto;
+  line-height: 38px;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  background: white;
+  color: #3c4043;
+  font-size: 14px;
+  pointer-events: none;
+}
+.sd-account .google-wait::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #dadce0;
+  border-top-color: #4285f4;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sd-account .google-wait::after { animation: google-loading .8s linear infinite; }
+}
+@keyframes google-loading { to { transform: rotate(360deg); } }
+.sd-account .google-wait svg { position: absolute; top: 10px; left: 12px; }
+.sd-account .google-auth:has(iframe) .google-wait { visibility: hidden; }
+.sd-account form:has(.google-auth) { animation: none; }
+.sd-account .last-method {
+  position: absolute;
+  top: -19px;
+  right: 0;
+  color: var(--blue-deep);
+  font-size: 12px;
+  font-weight: 600;
+}
+.sd-account .password-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sd-account .password-heading a,
+.sd-account .back-sign-in {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.sd-account .password-heading a { margin: -7px -10px -7px 0; }
+.sd-account .back-sign-in { justify-self: center; min-height: 40px; }
+.sd-account :is(.password-heading a, .back-sign-in):hover {
+  background: rgb(31 75 255 / 7%);
+}
+.sd-account .recovery-note { font-size: 14px; line-height: 1.55; color: var(--muted); text-align: center; }
+.sd-account .recovery-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 16px;
+  border-radius: 14px;
+  background: rgb(31 75 255 / 8%);
+  color: var(--blue-deep);
+}
+.sd-account .password-fields { display: grid; gap: 16px; }
+.sd-account .password-fields small { color: var(--muted); }
+.sd-account .google-button { position: relative; width: 100%; min-height: 40px; }
 .sd-account .google-divider {
   display: flex;
   align-items: center;
@@ -163,3 +247,15 @@
 }
 .sd-account .google-auth dialog[open] { display: grid; gap: 16px; }
 .sd-account .google-auth dialog::backdrop { background: rgb(0 0 0 / 42%); }
+
+.sd-account .reset-panel {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  gap: 16px;
+  width: min(100%, 390px);
+  min-width: 0;
+  text-align: center;
+}
+.sd-account .reset-panel form { text-align: left; }
+.sd-account .reset-panel a { color: var(--blue-deep); font-weight: 600; }

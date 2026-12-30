@@ -14,9 +14,8 @@ _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 # Authentication
 # ==========================================
 
-class Credentials(BaseModel):
+class EmailRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=160)
-    password: str = Field(..., min_length=1, max_length=128)
 
     @field_validator("email")
     @classmethod
@@ -26,6 +25,10 @@ class Credentials(BaseModel):
             raise ValueError("Please enter a valid email address.")
         return cleaned
 
+
+class PasswordInput(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
     @field_validator("password")
     @classmethod
     def check_bcrypt_limit(cls, value: str) -> str:
@@ -34,19 +37,8 @@ class Credentials(BaseModel):
         return value
 
 
-class RegisterRequest(Credentials):
-    # Empty on normal registrations. Reject automated form fillers.
-    website: str = Field(default="", max_length=0)
-    full_name: str = Field(..., min_length=2, max_length=80)
+class NewPassword(PasswordInput):
     password: str = Field(..., min_length=8, max_length=128)
-
-    @field_validator("full_name")
-    @classmethod
-    def validate_full_name(cls, v: str) -> str:
-        cleaned = v.strip()
-        if len(cleaned) < 2:
-            raise ValueError("Full name must be at least 2 characters.")
-        return cleaned
 
     @field_validator("password")
     @classmethod
@@ -60,11 +52,34 @@ class RegisterRequest(Credentials):
         return v
 
 
-class LoginRequest(Credentials):
+class ResetPassword(NewPassword):
+    token: str = Field(pattern=r"^usr_[a-f0-9]{16}\.[A-Za-z0-9_-]{43}$", max_length=64)
+
+
+class CreatePassword(NewPassword):
+    user_id: str = Field(min_length=1, max_length=100)
+
+
+class RegisterRequest(EmailRequest, NewPassword):
+    # Empty on normal registrations. Reject automated form fillers.
+    website: str = Field(default="", max_length=0)
+    full_name: str = Field(..., min_length=2, max_length=80)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Full name must be at least 2 characters.")
+        return cleaned
+
+
+class LoginRequest(EmailRequest, PasswordInput):
     pass
 
 
 class UserOut(BaseModel):
+    has_password: bool
     id: str
     email: str
     full_name: str

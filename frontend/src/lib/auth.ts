@@ -47,3 +47,25 @@ export async function logoutSession(): Promise<boolean> {
     clearTimeout(timer);
   }
 }
+
+export function rememberSignIn(method: "google" | "password") {
+  try {
+    localStorage.setItem("smartdoc.lastSignIn", method);
+  } catch { /* Storage may be disabled. */ }
+}
+
+export async function passwordRequest(action: "forgot-password" | "reset-password" | "create-password", body: Record<string, string>) {
+  const send = action === "create-password" ? authFetch : fetch;
+  const response = await send(getApiUrl() + "/api/v1/auth/" + action, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.status) {
+    throw new Error(typeof data?.detail === "string" ? data.detail :
+      data?.detail?.[0]?.msg ?? "Unable to complete your request. Please try again.");
+  }
+}

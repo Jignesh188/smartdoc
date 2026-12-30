@@ -74,7 +74,7 @@ def create_access_token(user_id: str, email: str, jti: str | None = None) -> str
     return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
-async def create_auth_session(user_id: str, email: str) -> str:
+async def create_auth_session(user_id: str, email: str, version: int = 0) -> str:
     """Create a tracked server-side auth session and return its signed JWT."""
     settings = get_settings()
     now = datetime.now(timezone.utc)
@@ -86,6 +86,7 @@ async def create_auth_session(user_id: str, email: str) -> str:
         {
             "_id": jti,
             "user_id": user_id,
+            "auth_version": version,
             "revoked": False,
             "created_at": now,
             "expires_at": expires_at,
@@ -167,9 +168,9 @@ async def get_current_user(request: Request) -> dict[str, Any]:
         db[Collections.AUTH_SESSIONS].find_one(
             {"_id": jti, "user_id": user_id, "revoked": False,
              "expires_at": {"$gt": datetime.now(timezone.utc)}},
-            {"_id": 1},
+            {"auth_version": 1, "created_at": 1},
         ),
-        db[Collections.USERS].find_one({"_id": user_id}, {"password_hash": 0}),
+        db[Collections.USERS].find_one({"_id": user_id}, {"password_reset": 0}),
     )
     if not session_doc:
         raise HTTPException(
@@ -188,5 +189,10 @@ async def get_current_user(request: Request) -> dict[str, Any]:
             detail="This account has been deactivated.",
         )
 
+    # A password reset invalidates every earlier session, including concurrent logins.
+    if session_doc.get("auth_version", 0) != user.get("auth_version", 0):
+        raise HTTPException(401, "Please sign in again.")
+    user["has_password"] = bool(user.pop("password_hash", None))
+    user["_auth_created"] = session_doc.get("created_at")
     user["_auth_jti"] = jti
     return user

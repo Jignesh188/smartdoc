@@ -1474,6 +1474,16 @@ dialog .controls,
   margin-bottom: 18px;
 }
 
+.settingsForm8 .password-fields {
+  display: grid;
+  gap: 14px;
+  max-width: 26rem;
+  margin-top: 16px;
+}
+.settingsForm8 .password-fields input { width: 100%; margin-top: 6px; }
+.settingsForm8 .password-fields small { color: var(--muted); }
+.settingsForm8 .password-fields button { justify-self: start; }
+
 .settingsForm8 .sf8-card {
   margin: 16px 0;
   padding: 20px;
