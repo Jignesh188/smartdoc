@@ -2,13 +2,7 @@ import { Field } from "../components/Fields";
 import { Options } from "../components/Manage";
 import { Tap } from "../components/UI";
 import React, { useState } from "react";
-import {
-  View,
-  Text,
-  ScrollView,
-  TextInput,
-  ActivityIndicator,
-} from "react-native";
+import { View, Text, ScrollView, ActivityIndicator } from "react-native";
 import { Button, Item } from "../components/UI";
 import { useTheme } from "../theme";
 export default function Library({
@@ -30,7 +24,7 @@ export default function Library({
   settings,
   addLink,
 }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, small, title, card } = useTheme();
   const [filter, setFilter] = useState("");
   const [links, setLinks] = useState(false);
   const [sort, setSort] = useState("Upload date");

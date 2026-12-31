@@ -11,11 +11,10 @@ import {
 import Feather from "@expo/vector-icons/Feather";
 import { useTheme } from "../theme";
 export function Icon({ name, size = 20, color }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c } = useTheme();
   return <Feather name={name} size={size} color={color || c.ink} />;
 }
 export function Tap({ children, style, ...props }) {
-  const { c, small, title, card, field, row } = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
@@ -35,7 +34,7 @@ export function Tap({ children, style, ...props }) {
   );
 }
 export function Button({ label, onPress, light, disabled }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c } = useTheme();
   return (
     <Tap
       disabled={disabled}
@@ -62,7 +61,7 @@ export function Button({ label, onPress, light, disabled }) {
   );
 }
 export function Item({ icon, label, detail, onPress, selected, action }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, small, row } = useTheme();
   return (
     <Tap
       onPress={onPress}
@@ -107,7 +106,7 @@ export function Item({ icon, label, detail, onPress, selected, action }) {
   );
 }
 export function Sheet({ heading, close, children }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, title, row } = useTheme();
   return (
     <Modal transparent animationType="slide" onRequestClose={close}>
       <KeyboardAvoidingView

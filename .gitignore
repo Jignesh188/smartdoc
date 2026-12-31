@@ -16,6 +16,7 @@ __pycache__/
 !.env.example
 
 # Logs & Runtime Storage
+.playwright-mcp/
 logs/
 *.log
 backend/uploads/

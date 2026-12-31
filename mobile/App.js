@@ -1,5 +1,11 @@
+import { reveal } from "./src/services/reveal";
+
+import {
+  KeyboardProvider,
+  KeyboardAvoidingView,
+} from "react-native-keyboard-controller";
 import { Reader, Gallery, Zoom } from "./src/screens/Reader";
-import { useColorScheme } from "react-native";
+
 import * as Clipboard from "expo-clipboard";
 import Storage from "@react-native-async-storage/async-storage";
 import { Theme, lightTheme, darkTheme } from "./src/theme";
@@ -8,10 +14,11 @@ import { Transfer } from "./src/components/Transfer";
 import { Manage, Options } from "./src/components/Manage";
 import React, { useState, useRef, useEffect } from "react";
 import {
+  AccessibilityInfo,
+  AppState,
+  useColorScheme,
   View,
   Text,
-  TextInput,
-  Image,
   Keyboard,
   BackHandler,
   Alert,
@@ -27,7 +34,7 @@ import { requireAccount } from "./src/services/access";
 import Chat from "./src/screens/Chat";
 import Auth from "./src/screens/Auth";
 import Library from "./src/screens/Library";
-import Dock from "./src/components/Dock";
+import Drawer from "./src/components/Drawer";
 import { Icon, Tap, Sheet, Item, Button } from "./src/components/UI";
 
 import { levels, depthKey, restoreDepth } from "./src/services/depth";
@@ -201,6 +208,8 @@ export default function App() {
     setSheet("");
   }
   function reset() {
+    nav.current++;
+    setLoadingList(false);
     setBefore(null);
     setSession(null);
     setSource(null);
@@ -208,7 +217,25 @@ export default function App() {
     setTab("Chat");
     setRows([]);
   }
+  const epoch = useRef(0),
+    nav = useRef(0),
+    uploading = useRef(false),
+    spaceRequest = useRef(null),
+    creating = useRef(null);
+  const [loadingList, setLoadingList] = useState(false);
+  const view = useRef({});
+  view.current = { tab, space };
+  function invalidate() {
+    epoch.current++;
+    nav.current++;
+    spaceRequest.current = null;
+    creating.current = null;
+    uploading.current = false;
+    setTransfer(null);
+    setLoadingList(false);
+  }
   function forget() {
+    invalidate();
     setReader(null);
     setDetails([]);
     setEntry(null);
@@ -244,28 +271,60 @@ export default function App() {
       setBusy("");
     }
   }
-  async function loadSpaces() {
-    const list = await api.workspaces();
-    setSpaces(list);
-    setSpace(list[0] || null);
-    return list[0];
+  function loadSpaces() {
+    if (spaceRequest.current) return spaceRequest.current;
+    const id = epoch.current;
+    spaceRequest.current = api
+      .workspaces()
+      .then((list) => {
+        if (epoch.current !== id) throw Error("Session changed.");
+        setSpaces(list);
+        setSpace((old) => old || list[0] || null);
+        return list[0];
+      })
+      .finally(() => {
+        if (epoch.current === id) spaceRequest.current = null;
+      });
+    return spaceRequest.current;
   }
   async function current() {
+    const id = epoch.current;
     const existing = space || (await loadSpaces());
     if (existing) return existing;
-    const created = await api.createSpace("My workspace");
-    setSpaces([created]);
-    setSpace(created);
-    return created;
+    if (!creating.current)
+      creating.current = api
+        .createSpace("My workspace")
+        .then((created) => {
+          if (id !== epoch.current) throw Error("Session changed.");
+          setSpaces((list) => [created, ...list]);
+          setSpace(created);
+          return created;
+        })
+        .finally(() => {
+          if (id === epoch.current) creating.current = null;
+        });
+    return creating.current;
   }
   useEffect(() => {
-    run("Opening workspace…", async () => {
-      const account = await api.restore();
-      if (account) {
+    let live = true;
+    const id = epoch.current;
+    api
+      .bootstrap()
+      .then(({ user: account, spaces: list, more }) => {
+        if (!live || epoch.current !== id || !account) return;
         setUser(account);
-        await loadSpaces();
-      }
-    });
+        setSpaces(list);
+        setSpace(list[0] || null);
+        setSheet((old) => (old === "login" ? "" : old));
+        if (more) loadSpaces().catch(() => {});
+      })
+      .catch(() => {
+        if (live && epoch.current === id)
+          Alert.alert(
+            "Connection unavailable",
+            "Your workspace could not be restored. Please sign in again.",
+          );
+      });
     const show = Keyboard.addListener("keyboardDidShow", () =>
       setKeyboard(true),
     );
@@ -273,6 +332,7 @@ export default function App() {
       setKeyboard(false),
     );
     return () => {
+      live = false;
       show.remove();
       hide.remove();
     };
@@ -285,73 +345,122 @@ export default function App() {
     });
     return () => back.remove();
   }, [tab]);
+  useEffect(() => {
+    if (user && tab !== "Chat" && tab !== "Profile" && !sheet) go(tab);
+  }, [user?.id]);
   function go(next) {
-    if (lock.current) return;
     Keyboard.dismiss();
+    close();
+    const token = ++nav.current;
     setTab(next);
     setRows([]);
-    if (user && (next === "Files" || next === "History"))
-      run("Loading…", async () => {
-        const active = space || (await loadSpaces());
-        if (active)
-          setRows(
-            await (next === "Files" ? api.sources : api.history)(active.id),
-          );
-      });
+    setLoadingList(false);
+    if (user && (next === "Files" || next === "History")) {
+      setLoadingList(true);
+      Promise.resolve(space || loadSpaces())
+        .then((active) =>
+          active
+            ? (next === "Files" ? api.sources : api.history)(active.id)
+            : [],
+        )
+        .then((data) => {
+          if (nav.current === token) setRows(data);
+        })
+        .catch((e) => {
+          if (nav.current === token) Alert.alert("SmartDoc", e.message);
+        })
+        .finally(() => {
+          if (nav.current === token) setLoadingList(false);
+        });
+    }
   }
   function attach() {
-    if (!requireAccount(user, "upload", setSheet)) return;
-    run("Preparing PDF…", async () => {
+    if (requireAccount(user, "upload", setSheet)) startUpload();
+  }
+  async function startUpload() {
+    if (uploading.current)
+      return Alert.alert(
+        "Upload in progress",
+        "You can keep using SmartDoc while this PDF is processed.",
+      );
+    const id = epoch.current,
+      live = () => epoch.current === id;
+    uploading.current = true;
+    try {
       const result = await Picker.getDocumentAsync({
         type: "application/pdf",
         copyToCacheDirectory: true,
       });
-      if (result.canceled) return;
+      if (result.canceled || !live()) return;
       const asset = result.assets[0],
         file = new File(asset.uri);
-      if (file.size > 4500000) throw Error("Please choose a PDF up to 4.5 MB.");
-      const active = await current();
-      setBusy("Indexing " + asset.name + "…");
-      const bytes = await file.bytes();
-      if (!bytes.length) throw Error("This PDF is empty.");
+      if (!file.size || file.size > 4500000)
+        throw Error("Choose a non-empty PDF up to 4.5 MB.");
       setTransfer({
         name: asset.name,
-        total: bytes.length,
+        total: file.size,
         loaded: 0,
         start: Date.now(),
       });
-      let doc;
-      try {
-        doc = await api.upload(active.id, asset.name, bytes, (loaded) =>
-          setTransfer((prev) => prev && { ...prev, loaded }),
-        );
-      } finally {
+      const [active, bytes] = await Promise.all([current(), file.bytes()]);
+      if (!live()) return;
+      const ticket = await api.upload(
+        active.id,
+        asset.name,
+        bytes,
+        (loaded) => {
+          if (live()) setTransfer((prev) => prev && { ...prev, loaded });
+        },
+      );
+      if (!live()) return;
+      setTransfer((prev) => prev && { ...prev, loaded: prev.total });
+      const doc = await api.followUpload(ticket, live);
+      if (!doc || !live()) return;
+      setTransfer((prev) => prev && { ...prev, doc, workspace: active });
+      if (view.current.tab === "Files" && view.current.space?.id === active.id)
+        setRows((list) => [doc, ...list.filter((x) => x.id !== doc.id)]);
+    } catch (e) {
+      if (live()) {
         setTransfer(null);
+        Alert.alert("PDF upload", e.message);
       }
-      if (doc.status !== "indexed") {
-        Alert.alert(
-          "Document processing",
-          doc.warnings?.join("\n") || "Check Files for progress.",
-        );
-        return;
-      }
-      reset();
-      setSource(doc);
-    });
+    } finally {
+      if (live()) uploading.current = false;
+    }
   }
+  const reduced = useRef(false);
+  useEffect(() => {
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((v) => (reduced.current = v))
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener(
+      "reduceMotionChanged",
+      (v) => (reduced.current = v),
+    );
+    return () => sub.remove();
+  }, []);
   function send() {
     Keyboard.dismiss();
     if (!requireAccount(user, "question", setSheet)) return;
     const question = draft.trim();
     if (!question) return;
     run("Searching your sources…", async () => {
-      const active = await current();
       const task = new AbortController();
       controller.current = task;
-      setProgress({ question, text: "" });
+      const feed = reveal(
+        task.signal,
+        () => reduced.current || AppState.currentState === "background",
+      );
+      setProgress({
+        question,
+        feed,
+        start: Date.now(),
+        reduced: reduced.current,
+      });
       setDraft("");
       let result;
       try {
+        const active = await current();
         result = await api.ask(
           active.id,
           session,
@@ -360,14 +469,16 @@ export default function App() {
           source,
           {
             signal: task.signal,
-            update: (text) => setProgress({ question, text }),
+            update: feed.update,
           },
         );
+        await feed.complete(result.assistant_message.content);
       } catch (e) {
         setDraft(question);
         if (task.signal.aborted) return;
         throw e;
       } finally {
+        feed.close();
         controller.current = null;
         setProgress(null);
       }
@@ -386,34 +497,36 @@ export default function App() {
   }
   function select(entry) {
     if (lock.current) return;
-    if (tab === "Files") {
-      if (entry.status !== "indexed")
-        return Alert.alert("Source status", entry.status);
+    run("Opening chat…", async () => {
+      const entries = await api.messages(entry.id);
       reset();
-      setSource(entry);
-    } else
-      run("Opening chat…", async () => {
-        const entries = await api.messages(entry.id);
-        reset();
-        setSession(entry.id);
-        setItems(entries);
-        setBefore(entries.length === 40 ? entries[0].id : null);
-        setDraft("");
-      });
+      setSession(entry.id);
+      setItems(entries);
+      setBefore(entries.length === 40 ? entries[0].id : null);
+      setDraft("");
+    });
   }
   function signedIn(account) {
+    reset();
     const resume = sheet;
+    invalidate();
     close();
     setUser(account);
     setTab("Chat");
-    if (resume === "upload") attach();
-    else run("Opening workspace…", loadSpaces);
+    loadSpaces().catch(() => {});
+    if (resume === "upload") {
+      const id = epoch.current;
+      setTimeout(() => {
+        if (epoch.current === id) startUpload();
+      }, 300);
+    }
   }
   function openSpaces() {
     if (lock.current) return;
     if (!user) return setSheet("login");
     setSheet("spaces");
-    if (!spaces.length) run("Loading…", loadSpaces);
+    if (!spaces.length)
+      loadSpaces().catch((e) => Alert.alert("Workspace", e.message));
   }
   function choose(s) {
     reset();
@@ -432,408 +545,479 @@ export default function App() {
   }
   return (
     <Theme.Provider value={theme}>
-      <SafeAreaProvider>
-        <LinearGradient
-          style={{ flex: 1 }}
-          colors={
-            dark
-              ? ["#462919", "#2A211D", c.paper, c.paper]
-              : ["#FFE3CF", "#FFF6EF", c.paper, c.paper]
-          }
-          locations={[0, 0.16, 0.43, 1]}
-        >
-          <StatusBar style={dark ? "light" : "dark"} />
-          <SafeAreaView style={{ flex: 1, paddingHorizontal: 18 }}>
-            <View style={{ ...row, gap: 12, paddingVertical: 9 }}>
-              <Tap
-                accessibilityLabel="Workspaces"
-                onPress={openSpaces}
-                style={{
-                  padding: 12,
-                  backgroundColor: c.surface,
-                  borderRadius: 24,
-                }}
-              >
-                <Icon name="menu" />
-              </Tap>
-              <Tap onPress={openSpaces} style={{ flex: 1 }}>
-                {" "}
-                <View style={{ ...row, gap: 5 }}>
-                  <Mark size={23} />
-                  <Text
-                    style={{
-                      fontWeight: "800",
-                      fontSize: 22,
-                      letterSpacing: -1,
-                      color: c.ink,
-                    }}
-                  >
-                    smartdoc
-                  </Text>
-                </View>
-                {space && (
-                  <Text numberOfLines={1} style={small}>
-                    {space.name} ⌄
-                  </Text>
-                )}
-              </Tap>
-              <Tap
-                disabled={!!busy}
-                onPress={() => (user ? go("Profile") : setSheet("login"))}
-                style={{
-                  paddingHorizontal: 16,
-                  paddingVertical: 12,
-                  backgroundColor: c.ink,
-                  borderRadius: 26,
-                }}
-              >
-                <Text style={{ fontWeight: "600", color: c.surface }}>
-                  {user ? user.full_name[0].toUpperCase() : "Sign in"}
-                </Text>
-              </Tap>
-            </View>
-            {tab === "Chat" ? (
-              <Chat
-                space={space}
-                choose={setSource}
-                progress={progress}
-                stop={() => controller.current?.abort()}
-                older={before && session ? older : null}
-                {...{
-                  items,
-                  user,
-                  draft,
-                  setDraft,
-                  attach,
-                  send,
-                  depth,
-                  busy,
-                  source,
-                }}
-                clear={() => {
-                  if (!busy) setSource(null);
-                }}
-                changeDepth={() => setSheet("depth")}
-                cite={(ref) => {
-                  setCitation(ref);
-                  setSheet("citation");
-                }}
-              />
-            ) : (
-              <Library
-                inspect={inspect}
-                appearance={appearance}
-                workspace={space}
-                manage={manage}
-                depth={depth}
-                settings={settings}
-                addLink={() => {
-                  setValue("");
-                  setSheet("link");
-                }}
-                key={tab}
-                {...{ tab, user, rows, select, busy, attach }}
-                login={() => setSheet("login")}
-                spaces={openSpaces}
-                reload={() => go(tab)}
-                logout={() =>
-                  run("Signing out…", async () => {
-                    try {
-                      await api.request("/auth/logout", {});
-                    } catch (e) {
-                      if (!e.expired) throw e;
-                    }
-                    forget();
-                  })
-                }
-              />
-            )}
-            {!keyboard && (
-              <Dock
-                tab={tab}
-                go={go}
-                start={() => {
-                  if (!busy) {
-                    reset();
-                    setDraft("");
-                  }
-                }}
-              />
-            )}
-          </SafeAreaView>
-        </LinearGradient>
-        {["login", "question", "upload"].includes(sheet) && (
-          <Auth
-            close={close}
-            success={signedIn}
-            reason={
-              sheet === "upload"
-                ? "Sign in to choose a PDF from your phone."
-                : sheet === "question"
-                  ? "Your draft is saved here. Sign in, then tap send."
-                  : "Access your documents and conversations."
+      <KeyboardProvider>
+        <SafeAreaProvider>
+          <LinearGradient
+            style={{ flex: 1 }}
+            colors={
+              dark
+                ? ["#30231E", "#211D1B", c.paper, "#2D211C"]
+                : ["#FFF3EA", "#FFFCFA", c.paper, "#FFF0E5"]
             }
-          />
-        )}
-        {transfer && <Transfer transfer={transfer} />}
-        {sheet === "manage" && entry && (
-          <Manage
-            inspect={inspect}
-            entry={entry}
-            close={close}
-            busy={!!busy}
-            remove={removeEntry}
-            rename={renameEntry}
-          />
-        )}
-        {sheet === "password" && (
-          <Sheet
-            heading={user.has_password ? "Reset password" : "Create password"}
-            close={close}
+            locations={[0, 0.23, 0.76, 1]}
           >
-            <Text style={small}>
-              {user.has_password
-                ? "Send a reset link to " + user.email
-                : "Use at least 8 characters, including uppercase, lowercase and a number."}
-            </Text>
-            {!user.has_password && (
+            <StatusBar style={dark ? "light" : "dark"} />
+            <SafeAreaView
+              edges={["top", "left", "right"]}
+              style={{ flex: 1, paddingHorizontal: 16 }}
+            >
+              <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+                <SafeAreaView
+                  edges={keyboard ? [] : ["bottom"]}
+                  style={{ flex: 1 }}
+                >
+                  <View style={{ ...row, gap: 10, paddingVertical: 9 }}>
+                    <Tap
+                      accessibilityLabel="Menu"
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setSheet("drawer");
+                      }}
+                      style={{
+                        padding: 12,
+                        borderRadius: 24,
+                        backgroundColor: dark ? "#FFFFFF16" : "#FFFFFFBC",
+                        borderWidth: 1,
+                        borderColor: dark ? c.line : "#FFFFFF",
+                      }}
+                    >
+                      <Icon name="menu" />
+                    </Tap>
+                    <Tap onPress={openSpaces} style={{ flex: 1 }}>
+                      <View style={{ ...row, gap: 5 }}>
+                        <Mark size={20} />
+                        <Text
+                          style={{
+                            fontWeight: "800",
+                            fontSize: 20,
+                            letterSpacing: -0.8,
+                            color: c.ink,
+                          }}
+                        >
+                          smartdoc
+                        </Text>
+                        <Icon name="chevron-down" size={14} color={c.muted} />
+                      </View>
+                      {space && (
+                        <Text
+                          numberOfLines={1}
+                          style={{ ...small, marginLeft: 25, fontSize: 12 }}
+                        >
+                          {space.name}
+                        </Text>
+                      )}
+                    </Tap>
+                    {!user ? (
+                      <Tap
+                        onPress={() => setSheet("login")}
+                        style={{
+                          paddingHorizontal: 17,
+                          paddingVertical: 12,
+                          borderRadius: 24,
+                          backgroundColor: c.ink,
+                        }}
+                      >
+                        <Text style={{ fontWeight: "600", color: c.surface }}>
+                          Sign in
+                        </Text>
+                      </Tap>
+                    ) : tab !== "Chat" ? (
+                      <Tap
+                        accessibilityLabel="Return to chat"
+                        onPress={() => go("Chat")}
+                        style={{ padding: 12 }}
+                      >
+                        <Icon name="message-circle" />
+                      </Tap>
+                    ) : (
+                      !!(items.length || draft || source) && (
+                        <Tap
+                          disabled={!!busy}
+                          accessibilityLabel="New conversation"
+                          onPress={() => {
+                            reset();
+                            setDraft("");
+                          }}
+                          style={{
+                            padding: 12,
+                            borderRadius: 24,
+                            backgroundColor: c.surface,
+                          }}
+                        >
+                          <Icon name="edit-3" />
+                        </Tap>
+                      )
+                    )}
+                  </View>
+                  {transfer && (
+                    <Transfer
+                      transfer={transfer}
+                      close={() => setTransfer(null)}
+                      open={() => {
+                        if (!busy) {
+                          choose(transfer.workspace);
+                          setSource(transfer.doc);
+                          setTransfer(null);
+                        }
+                      }}
+                    />
+                  )}
+                  {tab === "Chat" ? (
+                    <Chat
+                      space={space}
+                      choose={setSource}
+                      progress={progress}
+                      stop={() => controller.current?.abort()}
+                      older={before && session ? older : null}
+                      {...{
+                        items,
+
+                        draft,
+                        setDraft,
+                        attach,
+                        send,
+                        depth,
+                        busy,
+                        source,
+                      }}
+                      clear={() => {
+                        if (!busy) setSource(null);
+                      }}
+                      changeDepth={() => setSheet("depth")}
+                      cite={(ref) => {
+                        setCitation(ref);
+                        setSheet("citation");
+                      }}
+                    />
+                  ) : (
+                    <Library
+                      inspect={inspect}
+                      appearance={appearance}
+                      workspace={space}
+                      manage={manage}
+                      depth={depth}
+                      settings={settings}
+                      addLink={() => {
+                        setValue("");
+                        setSheet("link");
+                      }}
+                      key={tab}
+                      {...{
+                        tab,
+                        user,
+                        rows,
+                        select,
+                        busy: busy || loadingList,
+                        attach,
+                      }}
+                      login={() => setSheet("login")}
+                      spaces={openSpaces}
+                      reload={() => go(tab)}
+                      logout={() =>
+                        run("Signing out…", async () => {
+                          try {
+                            await api.request("/auth/logout", {});
+                          } catch (e) {
+                            if (!e.expired) throw e;
+                          }
+                          forget();
+                        })
+                      }
+                    />
+                  )}
+                </SafeAreaView>
+              </KeyboardAvoidingView>
+            </SafeAreaView>
+          </LinearGradient>
+          {sheet === "drawer" && (
+            <Drawer
+              tab={tab}
+              space={space}
+              user={user}
+              go={go}
+              spaces={openSpaces}
+              close={close}
+            />
+          )}
+          {["login", "question", "upload"].includes(sheet) && (
+            <Auth
+              close={close}
+              success={signedIn}
+              reason={
+                sheet === "upload"
+                  ? "Sign in to choose a PDF from your phone."
+                  : sheet === "question"
+                    ? "Your draft is saved here. Sign in, then tap send."
+                    : "Access your documents and conversations."
+              }
+            />
+          )}
+
+          {sheet === "manage" && entry && (
+            <Manage
+              inspect={inspect}
+              entry={entry}
+              close={close}
+              busy={!!busy}
+              remove={removeEntry}
+              rename={renameEntry}
+            />
+          )}
+          {sheet === "password" && (
+            <Sheet
+              heading={user.has_password ? "Reset password" : "Create password"}
+              close={close}
+            >
+              <Text style={small}>
+                {user.has_password
+                  ? "Send a reset link to " + user.email
+                  : "Use at least 8 characters, including uppercase, lowercase and a number."}
+              </Text>
+              {!user.has_password && (
+                <Field
+                  placeholder="New password"
+                  icon="lock"
+                  secureTextEntry
+                  value={value}
+                  onChangeText={setValue}
+                />
+              )}
+              <Button
+                disabled={!!busy || (!user.has_password && !value)}
+                label={user.has_password ? "Send reset link" : "Save password"}
+                onPress={accountPassword}
+              />
+            </Sheet>
+          )}
+          {sheet === "link" && (
+            <Sheet heading="Add a link" close={close}>
               <Field
-                placeholder="New password"
-                icon="lock"
-                secureTextEntry
+                icon="link"
+                placeholder="Public webpage URL"
+                autoCapitalize="none"
+                keyboardType="url"
                 value={value}
                 onChangeText={setValue}
               />
-            )}
-            <Button
-              disabled={!!busy || (!user.has_password && !value)}
-              label={user.has_password ? "Send reset link" : "Save password"}
-              onPress={accountPassword}
+              <Text style={small}>
+                Review the link in chat, add an optional question, then tap send
+                to index the page.
+              </Text>
+              <Button
+                label="Continue in chat"
+                disabled={!/^https?:\/\/[^\s]+$/i.test(value.trim())}
+                onPress={() => {
+                  reset();
+                  setDraft((value.trim() + " " + draft).trim());
+                  close();
+                }}
+              />
+            </Sheet>
+          )}
+          {sheet === "spaces" && (
+            <Sheet heading="Workspaces" close={close}>
+              {spaces.map((s) => (
+                <Item
+                  key={s.id}
+                  action={
+                    <Options
+                      label={s.name}
+                      open={() => manage("workspace", s)}
+                    />
+                  }
+                  icon="layers"
+                  label={s.name}
+                  selected={s.id === space?.id}
+                  onPress={() => {
+                    if (!busy) choose(s);
+                  }}
+                />
+              ))}
+              <Field
+                placeholder="New workspace name"
+                maxLength={120}
+                value={name}
+                onChangeText={setName}
+              />
+              <Field
+                placeholder="Description (optional)"
+                icon="align-left"
+                value={description}
+                maxLength={500}
+                onChangeText={setDescription}
+              />
+              <Button
+                disabled={!name.trim() || !!busy}
+                label="Create workspace"
+                onPress={create}
+              />
+            </Sheet>
+          )}
+          {sheet === "storage" && (
+            <Sheet heading="Document storage" close={close}>
+              <Text style={small}>
+                {details.length} sources ·{" "}
+                {(
+                  details.reduce((sum, x) => sum + x.file_size_bytes, 0) / 1e6
+                ).toFixed(2)}{" "}
+                MB in {space?.name || "this workspace"}
+              </Text>
+              {details.map((x) => (
+                <Item
+                  key={x.id}
+                  icon={x.source_type === "url" ? "link" : "file-text"}
+                  label={x.title}
+                  detail={
+                    (x.file_size_bytes / 1e6).toFixed(2) +
+                    " MB" +
+                    (x.delete_at
+                      ? " · Expires " +
+                        new Date(x.delete_at).toLocaleDateString()
+                      : "")
+                  }
+                  onPress={() => manage("source", x)}
+                />
+              ))}
+            </Sheet>
+          )}
+          {sheet === "gallery" && (
+            <Gallery
+              groups={details}
+              close={close}
+              inspect={inspect}
+              refresh={() => settings("gallery")}
             />
-          </Sheet>
-        )}
-        {sheet === "link" && (
-          <Sheet heading="Add a link" close={close}>
-            <Field
-              icon="link"
-              placeholder="Public webpage URL"
-              autoCapitalize="none"
-              keyboardType="url"
-              value={value}
-              onChangeText={setValue}
-            />
-            <Text style={small}>
-              Review the link in chat, add an optional question, then tap send
-              to index the page.
-            </Text>
-            <Button
-              label="Continue in chat"
-              disabled={!/^https?:\/\/[^\s]+$/i.test(value.trim())}
-              onPress={() => {
+          )}
+          {sheet === "reader" && reader && (
+            <Reader
+              {...reader}
+              close={close}
+              manage={manage}
+              ask={(doc, prompt) => {
+                if (doc.status !== "indexed")
+                  return Alert.alert("Source status", doc.status);
                 reset();
-                setDraft((value.trim() + " " + draft).trim());
+                setSource(doc);
+                if (prompt) setDraft(prompt);
                 close();
               }}
             />
-          </Sheet>
-        )}
-        {sheet === "spaces" && (
-          <Sheet heading="Workspaces" close={close}>
-            {spaces.map((s) => (
-              <Item
-                key={s.id}
-                action={
-                  <Options label={s.name} open={() => manage("workspace", s)} />
-                }
-                icon="layers"
-                label={s.name}
-                selected={s.id === space?.id}
-                onPress={() => {
-                  if (!busy) choose(s);
-                }}
-              />
-            ))}
-            <Field
-              placeholder="New workspace name"
-              maxLength={120}
-              value={name}
-              onChangeText={setName}
-            />
-            <Field
-              placeholder="Description (optional)"
-              icon="align-left"
-              value={description}
-              maxLength={500}
-              onChangeText={setDescription}
-            />
-            <Button
-              disabled={!name.trim() || !!busy}
-              label="Create workspace"
-              onPress={create}
-            />
-          </Sheet>
-        )}
-        {sheet === "storage" && (
-          <Sheet heading="Document storage" close={close}>
-            <Text style={small}>
-              {details.length} sources ·{" "}
-              {(
-                details.reduce((sum, x) => sum + x.file_size_bytes, 0) / 1e6
-              ).toFixed(2)}{" "}
-              MB in {space?.name || "this workspace"}
-            </Text>
-            {details.map((x) => (
-              <Item
-                key={x.id}
-                icon={x.source_type === "url" ? "link" : "file-text"}
-                label={x.title}
-                detail={
-                  (x.file_size_bytes / 1e6).toFixed(2) +
-                  " MB" +
-                  (x.delete_at
-                    ? " · Expires " + new Date(x.delete_at).toLocaleDateString()
-                    : "")
-                }
-                onPress={() => manage("source", x)}
-              />
-            ))}
-          </Sheet>
-        )}
-        {sheet === "gallery" && (
-          <Gallery
-            groups={details}
-            close={close}
-            inspect={inspect}
-            refresh={() => settings("gallery")}
-          />
-        )}
-        {sheet === "reader" && reader && (
-          <Reader
-            {...reader}
-            close={close}
-            manage={manage}
-            ask={(doc, prompt) => {
-              if (doc.status !== "indexed")
-                return Alert.alert("Source status", doc.status);
-              reset();
-              setSource(doc);
-              if (prompt) setDraft(prompt);
-              close();
-            }}
-          />
-        )}
-        {sheet === "appearance" && (
-          <Sheet heading="Appearance" close={close}>
-            {["Light", "Dark", "System"].map((x) => (
-              <Item
-                key={x}
-                icon={
-                  x === "System" ? "monitor" : x === "Dark" ? "moon" : "sun"
-                }
-                selected={appearance === x}
-                label={x}
-                onPress={() => {
-                  setAppearance(x);
-                  persist("appearance", x);
-                  close();
-                }}
-              />
-            ))}
-          </Sheet>
-        )}
-        {sheet === "delete" && (
-          <Sheet heading="Delete account" close={close}>
-            <Text style={small}>
-              Deleting your account permanently removes your chats, files and
-              workspaces. Type {user.email} to confirm.
-            </Text>
-            <Field
-              placeholder="Confirm email"
-              icon="mail"
-              value={value}
-              autoCapitalize="none"
-              onChangeText={setValue}
-            />
-            <Button
-              disabled={!!busy || value.trim() !== user.email}
-              label="Review account deletion"
-              onPress={erase}
-            />
-          </Sheet>
-        )}
-        {sheet === "depth" && (
-          <Sheet heading="Search depth" close={close}>
-            {Object.keys(levels).map((l) => (
-              <Item
-                key={l}
-                selected={depth === l}
-                label={l}
-                detail={"Retrieve up to " + levels[l] + " passages"}
-                icon="sliders"
-                onPress={() => {
-                  setDepth(l);
-                  persist(depthKey, l);
-                  close();
-                }}
-              />
-            ))}
-          </Sheet>
-        )}
-        {sheet === "citation" && (
-          <Sheet heading={citation.title} close={close}>
-            <Text style={small}>
-              {citation.kind}{" "}
-              {citation.page_number ? " · Page " + citation.page_number : ""}
-            </Text>
-            <Text
-              selectable
-              style={{ color: c.ink, lineHeight: 24, fontSize: 16 }}
-            >
-              {citation.snippet}
-            </Text>
-            {citation.image_url && <Zoom url={citation.image_url} />}
-            {citation.page_number && !citation.source_url && (
-              <Zoom
-                url={
-                  "/api/v1/sources/" +
-                  encodeURIComponent(citation.source_id) +
-                  "/pages/" +
-                  citation.page_number +
-                  "/preview"
-                }
-              />
-            )}
-            <Button
-              label="View source and evidence"
-              onPress={() => inspect(citation.source_id, citation.page_number)}
-            />
-            <Button
-              light
-              label="Copy passage"
-              onPress={() => Clipboard.setStringAsync(citation.snippet || "")}
-            />
-            {[
-              ...new Set([
-                citation.source_url,
-                ...(citation.extracted_links || []),
-              ]),
-            ]
-              .filter((url) => /^https?:\/\//i.test(url))
-              .map((url) => (
+          )}
+          {sheet === "appearance" && (
+            <Sheet heading="Appearance" close={close}>
+              {["Light", "Dark", "System"].map((x) => (
                 <Item
-                  key={url}
-                  label={url}
-                  icon="external-link"
-                  onPress={() =>
-                    Linking.openURL(url).catch(() =>
-                      Alert.alert("Cannot open link"),
-                    )
+                  key={x}
+                  icon={
+                    x === "System" ? "monitor" : x === "Dark" ? "moon" : "sun"
                   }
+                  selected={appearance === x}
+                  label={x}
+                  onPress={() => {
+                    setAppearance(x);
+                    persist("appearance", x);
+                    close();
+                  }}
                 />
               ))}
-          </Sheet>
-        )}
-      </SafeAreaProvider>
+            </Sheet>
+          )}
+          {sheet === "delete" && (
+            <Sheet heading="Delete account" close={close}>
+              <Text style={small}>
+                Deleting your account permanently removes your chats, files and
+                workspaces. Type {user.email} to confirm.
+              </Text>
+              <Field
+                placeholder="Confirm email"
+                icon="mail"
+                value={value}
+                autoCapitalize="none"
+                onChangeText={setValue}
+              />
+              <Button
+                disabled={!!busy || value.trim() !== user.email}
+                label="Review account deletion"
+                onPress={erase}
+              />
+            </Sheet>
+          )}
+          {sheet === "depth" && (
+            <Sheet heading="Search depth" close={close}>
+              {Object.keys(levels).map((l) => (
+                <Item
+                  key={l}
+                  selected={depth === l}
+                  label={l}
+                  detail={"Retrieve up to " + levels[l] + " passages"}
+                  icon="sliders"
+                  onPress={() => {
+                    setDepth(l);
+                    persist(depthKey, l);
+                    close();
+                  }}
+                />
+              ))}
+            </Sheet>
+          )}
+          {sheet === "citation" && (
+            <Sheet heading={citation.title} close={close}>
+              <Text style={small}>
+                {citation.kind}{" "}
+                {citation.page_number ? " · Page " + citation.page_number : ""}
+              </Text>
+              <Text
+                selectable
+                style={{ color: c.ink, lineHeight: 24, fontSize: 16 }}
+              >
+                {citation.snippet}
+              </Text>
+              {citation.image_url && <Zoom url={citation.image_url} />}
+              {citation.page_number && !citation.source_url && (
+                <Zoom
+                  url={
+                    "/api/v1/sources/" +
+                    encodeURIComponent(citation.source_id) +
+                    "/pages/" +
+                    citation.page_number +
+                    "/preview"
+                  }
+                />
+              )}
+              <Button
+                label="View source and evidence"
+                onPress={() =>
+                  inspect(citation.source_id, citation.page_number)
+                }
+              />
+              <Button
+                light
+                label="Copy passage"
+                onPress={() => Clipboard.setStringAsync(citation.snippet || "")}
+              />
+              {[
+                ...new Set([
+                  citation.source_url,
+                  ...(citation.extracted_links || []),
+                ]),
+              ]
+                .filter((url) => /^https?:\/\//i.test(url))
+                .map((url) => (
+                  <Item
+                    key={url}
+                    label={url}
+                    icon="external-link"
+                    onPress={() =>
+                      Linking.openURL(url).catch(() =>
+                        Alert.alert("Cannot open link"),
+                      )
+                    }
+                  />
+                ))}
+            </Sheet>
+          )}
+        </SafeAreaProvider>
+      </KeyboardProvider>
     </Theme.Provider>
   );
 }

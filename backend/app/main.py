@@ -23,23 +23,22 @@ logger = get_logger("main")
 async def lifespan(_: FastAPI):
     setup_logging()
     logger.info("Starting SmartDoc Backend...")
-    try:
-        await mongo_manager.connect()
-    except Exception as exc:
-        logger.error("Database initialization failed: %s", type(exc).__name__)
-    try:
-        await redis_cache.connect()
-    except Exception as exc:
-        logger.warning("Redis initialization skipped: %s", type(exc).__name__)
+    results = await asyncio.gather(mongo_manager.connect(), redis_cache.connect(), return_exceptions=True)
+    for service, result in zip(("MongoDB", "Redis"), results):
+        if isinstance(result, Exception):
+            logger.warning("%s initialization failed: %s", service, type(result).__name__)
+    from app.services.pdf_jobs import recover_loop
     from app.services.caption_recovery import run, sweep_loop
+    uploads = asyncio.create_task(recover_loop(), name="pdf-upload-recovery")
     sweeper = asyncio.create_task(sweep_loop(), name="source-cleanup")
     worker = asyncio.create_task(run(), name="pdf-caption-recovery")
     try:
         yield
     finally:
+        uploads.cancel()
         worker.cancel()
         sweeper.cancel()
-        await asyncio.gather(worker, sweeper, return_exceptions=True)
+        await asyncio.gather(worker, sweeper, uploads, return_exceptions=True)
         await redis_cache.close()
         await mongo_manager.close()
     logger.info("SmartDoc Backend stopped.")

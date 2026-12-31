@@ -6,7 +6,9 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Path as PathParam
+from fastapi import BackgroundTasks, Path as PathParam
+from fastapi.responses import JSONResponse
+from app.services import pdf_jobs
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.core.config import get_settings
@@ -99,7 +101,7 @@ async def maintenance():
             while await recover_one():
                 pass
 
-    results = await asyncio.gather(asyncio.wait_for(storage.sweep(), 90), recover(), return_exceptions=True)
+    results = await asyncio.gather(pdf_jobs.work(), asyncio.wait_for(storage.sweep(), 90), recover(), return_exceptions=True)
     for result in results:
         if isinstance(result, BaseException) and not isinstance(result, TimeoutError):
             raise result
@@ -107,10 +109,10 @@ async def maintenance():
 
 
 @router.post("/upload", response_model=SourceOut)
-async def upload_pdf(request: Request, workspace_id: str = Query(min_length=1, max_length=64),
+async def upload_pdf(request: Request, tasks: BackgroundTasks, background: bool = False,
+                     workspace_id: str = Query(min_length=1, max_length=64),
                      filename: str = Query(min_length=5, max_length=255), user=Depends(get_current_user)):
     from app.core.rate_limit import enforce_rate_limit, rate_limit_ip
-    from app.services.ingestion_service import process_pdf
     from app.api.pdf_request import read_pdf
 
     uid = user["_id"]
@@ -120,7 +122,31 @@ async def upload_pdf(request: Request, workspace_id: str = Query(min_length=1, m
     logger.info("PDF authorization and rate checks passed")
     data = await read_pdf(request, filename)
     logger.info("PDF request validated bytes=%d", len(data))
-    return source_out(await process_pdf(data, filename, uid, workspace_id))
+    job_id = await pdf_jobs.enqueue(uid, workspace_id, filename, data)
+    if background:
+        tasks.add_task(pdf_jobs.work, job_id)
+        return JSONResponse({"job_id": job_id, "status": "queued"}, status_code=202)
+    return source_out(await pdf_jobs.work(job_id, propagate=True))
+
+
+@router.get("/jobs/{job_id}")
+async def job_status(job_id: str, tasks: BackgroundTasks, user=Depends(get_current_user)):
+    db = mongo_manager.db
+    uid = user["_id"]
+    job = await db.pdf_jobs.find_one({"_id": job_id, "user_id": uid},
+                                     {"status": 1, "detail": 1, "source_id": 1, "available": 1})
+    if not job:
+        raise HTTPException(404, "Upload unavailable.")
+    if job["status"] == "done":
+        doc = await db.sources.find_one({"_id": job["source_id"], "user_id": uid, **storage.unexpired()})
+        if not doc:
+            raise HTTPException(404, "Document unavailable.")
+        return source_out(doc)
+    if job["status"] == "failed":
+        raise HTTPException(422, job["detail"])
+    if job["available"] <= pdf_jobs.now():
+        tasks.add_task(pdf_jobs.work, job_id)
+    return JSONResponse({"job_id": job_id, "status": job["status"]}, status_code=202)
 
 
 @router.get("/overview", response_model=SourceOverviewOut)

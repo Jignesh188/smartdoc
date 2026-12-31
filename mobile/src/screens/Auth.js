@@ -1,6 +1,6 @@
 import { Field } from "../components/Fields";
-import React, { useState } from "react";
-import { Text, TextInput, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import { Text, View } from "react-native";
 import { requireOptionalNativeModule } from "expo";
 import { request } from "../services/api";
 import { Sheet, Button, Tap } from "../components/UI";
@@ -8,7 +8,7 @@ import { useTheme } from "../theme";
 
 const google = requireOptionalNativeModule("SmartDocGoogle");
 export default function Auth({ close, success, reason }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, small } = useTheme();
   const [mode, setMode] = useState("login"),
     [name, setName] = useState(""),
     [email, setEmail] = useState(""),
@@ -20,6 +20,15 @@ export default function Auth({ close, success, reason }) {
   const reset = mode === "reset-password";
   const register = mode === "register",
     forgot = mode === "forgot-password";
+  const pending = useRef(null);
+  function prepare() {
+    const promise = request("/auth/google/challenge", {}).catch(() => null);
+    pending.current = { promise, at: Date.now() };
+    return promise;
+  }
+  useEffect(() => {
+    if (google && !pending.current) prepare();
+  }, []);
   function switchTo(next) {
     setMode(next);
     setResetURL("");
@@ -46,7 +55,13 @@ export default function Auth({ close, success, reason }) {
       if (useGoogle || link) {
         let proof = link?.proof;
         if (!proof) {
-          const { nonce } = await request("/auth/google/challenge", {});
+          const warm = pending.current;
+          const challenge = await (warm && Date.now() - warm.at < 600000
+            ? warm.promise
+            : prepare());
+          pending.current = null;
+          const { nonce } =
+            challenge || (await request("/auth/google/challenge", {}));
           const credential = await google.signIn(nonce);
           if (!credential) return;
           proof = { nonce, credential };

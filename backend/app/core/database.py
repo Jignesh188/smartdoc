@@ -56,6 +56,11 @@ class MongoManager:
                 IndexModel([("google_sub", ASCENDING)], unique=True, sparse=True, name="ux_users_google_sub"),
                 IndexModel([("is_active", ASCENDING)], name="ix_users_active"),
             ]),
+            db.pdf_jobs.create_indexes([
+                IndexModel([("expires", ASCENDING)], expireAfterSeconds=0),
+                IndexModel([("active_owner", ASCENDING)], unique=True, sparse=True),
+                IndexModel([("status", ASCENDING), ("available", ASCENDING)]),
+            ]),
             db[Collections.GOOGLE_CHALLENGES].create_index("expires_at", expireAfterSeconds=0),
             db[Collections.AUTH_SESSIONS].create_indexes([
                 IndexModel([("user_id", ASCENDING)], name="ix_auth_sessions_user"),

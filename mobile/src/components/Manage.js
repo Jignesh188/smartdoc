@@ -4,7 +4,7 @@ import { Sheet, Item, Button, Tap, Icon } from "./UI";
 import { Field } from "./Fields";
 import { useTheme } from "../theme";
 export function Options({ open, label }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c } = useTheme();
   return (
     <Tap
       accessibilityLabel={"Manage " + label}
@@ -19,7 +19,7 @@ export function Options({ open, label }) {
   );
 }
 export function Manage({ entry, close, remove, rename, busy, inspect }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { small } = useTheme();
   const { kind, target } = entry;
   const label = target.title || target.name;
   const [name, setName] = useState(label);

@@ -14,7 +14,7 @@ import { Reading, openWeb } from "../components/Reading";
 import { useTheme } from "../theme";
 import * as api from "../services/api";
 export function Tabs({ labels, selected, choose }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c } = useTheme();
   return (
     <ScrollView
       horizontal
@@ -46,7 +46,7 @@ export function Tabs({ labels, selected, choose }) {
   );
 }
 function Copy({ text }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { small, row } = useTheme();
   const [done, setDone] = useState(false);
   useEffect(() => {
     if (done) {
@@ -68,7 +68,6 @@ function Copy({ text }) {
   );
 }
 export function Zoom({ url }) {
-  const { c, small, title, card, field, row } = useTheme();
   const [scale, setScale] = useState(1),
     [error, setError] = useState(false);
   const width = Math.max(200, useWindowDimensions().width - 54);
@@ -99,7 +98,7 @@ export function Zoom({ url }) {
   );
 }
 export function Reader({ source, initial, close, ask, manage }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, small, card, row } = useTheme();
   const link = source.source_type === "url";
   const [page, setPage] = useState(initial || 1),
     [mode, setMode] = useState(link ? "Reader" : "Preview"),
@@ -261,7 +260,8 @@ export function Reader({ source, initial, close, ask, manage }) {
   );
 }
 export function Gallery({ groups, close, inspect, refresh }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, small, row } = useTheme();
+  const [limit, setLimit] = useState(12);
   const [filter, setFilter] = useState(""),
     [selected, setSelected] = useState(null);
   if (selected)
@@ -282,37 +282,79 @@ export function Gallery({ groups, close, inspect, refresh }) {
       <Field
         placeholder="Filter by document"
         value={filter}
-        onChangeText={setFilter}
+        onChangeText={(x) => {
+          setFilter(x);
+          setLimit(12);
+        }}
       />
       <Button light label="Refresh images" onPress={refresh} />
       {!groups.length && (
         <Text style={small}>No images in this workspace.</Text>
       )}
+      <View
+        style={{
+          ...row,
+          flexWrap: "wrap",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          rowGap: 14,
+        }}
+      >
+        {groups
+          .filter((group) =>
+            group.source_title.toLowerCase().includes(filter.toLowerCase()),
+          )
+          .flatMap((group) => group.images)
+          .slice(0, limit)
+          .map((pic) => (
+            <Tap
+              key={pic.parent_id}
+              onPress={() => setSelected(pic)}
+              style={{
+                width: "48%",
+                padding: 7,
+                backgroundColor: c.surface,
+                borderRadius: 17,
+                gap: 5,
+                borderWidth: 1,
+                borderColor: c.line,
+              }}
+            >
+              {pic.image_url?.startsWith("/api/v1/sources/") && (
+                <Image
+                  resizeMode="contain"
+                  style={{
+                    width: "100%",
+                    aspectRatio: 1.25,
+                    backgroundColor: "white",
+                    borderRadius: 11,
+                  }}
+                  source={{ uri: api.base + pic.image_url.slice(7) }}
+                />
+              )}
+              <Text
+                style={{ color: c.ink, fontWeight: "600", fontSize: 13 }}
+                numberOfLines={1}
+              >
+                {pic.source_title}
+              </Text>
+              <Text numberOfLines={2} style={small}>
+                p. {pic.page_number} · {pic.caption}
+              </Text>
+            </Tap>
+          ))}
+      </View>
       {groups
-        .filter((x) =>
-          x.source_title.toLowerCase().includes(filter.toLowerCase()),
+        .filter((g) =>
+          g.source_title.toLowerCase().includes(filter.toLowerCase()),
         )
-        .map((group) => (
-          <View key={group.source_id} style={{ gap: 10 }}>
-            <Text style={{ fontWeight: "700", color: c.ink }}>
-              {group.source_title}
-            </Text>
-            {group.images.map((pic) => (
-              <Tap key={pic.parent_id} onPress={() => setSelected(pic)}>
-                {pic.image_url?.startsWith("/api/v1/sources/") && (
-                  <Image
-                    resizeMode="contain"
-                    style={{ width: "100%", height: 180 }}
-                    source={{ uri: api.base + pic.image_url.slice(7) }}
-                  />
-                )}
-                <Text style={small}>
-                  {pic.caption} · Page {pic.page_number}
-                </Text>
-              </Tap>
-            ))}
-          </View>
-        ))}
+        .reduce((sum, g) => sum + g.images.length, 0) > limit && (
+        <Button
+          light
+          label="More images"
+          onPress={() => setLimit(limit + 12)}
+        />
+      )}
     </Sheet>
   );
 }

@@ -1,82 +1,81 @@
-import React, { useEffect, useState } from "react";
-import { Text, View, Modal, ActivityIndicator } from "react-native";
+import React, { useState, useEffect } from "react";
+import { View, Text, ActivityIndicator } from "react-native";
+import { Tap, Icon } from "./UI";
 import { Mark } from "./Fields";
 import { useTheme } from "../theme";
-export function Transfer({ transfer }) {
-  const { c, small, title, card, field, row } = useTheme();
-  const [seconds, setSeconds] = useState(0);
+export function Transfer({ transfer, close, open }) {
+  const { c, row, small } = useTheme();
+  const [elapsed, time] = useState(0);
+  const { name, loaded, total, start, doc, error } = transfer;
+  const finished = doc || error;
   useEffect(() => {
-    const id = setInterval(
-      () => setSeconds(Math.floor((Date.now() - transfer.start) / 1000)),
-      500,
+    if (finished) return;
+    const t = setInterval(
+      () => time(Math.floor((Date.now() - start) / 1000)),
+      1000,
     );
-    return () => clearInterval(id);
-  }, [transfer.start]);
-  const { loaded, total, name } = transfer;
-  const percent = Math.floor((100 * loaded) / total);
+    return () => clearInterval(t);
+  }, [start, finished]);
+  const percent = Math.floor((loaded / total) * 100);
   return (
-    <Modal transparent animationType="fade" onRequestClose={() => {}}>
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: "#211F1D66",
-          justifyContent: "flex-end",
-        }}
-      >
-        <View
-          style={{
-            ...card,
-            borderRadius: 30,
-            padding: 24,
-            paddingBottom: 44,
-            gap: 16,
-          }}
-        >
-          <View style={{ ...row, gap: 10 }}>
-            <Mark size={34} />
-            <Text style={{ ...title, fontSize: 21, flex: 1 }}>
-              {percent === 100 ? "Indexing PDF" : "Uploading PDF"}
-            </Text>
-            <ActivityIndicator color={c.orange} />
-          </View>
-          <Text numberOfLines={2} style={{ color: c.ink, fontSize: 16 }}>
-            {name}
-          </Text>
-          <View
-            accessibilityRole="progressbar"
-            accessibilityValue={{ min: 0, max: 100, now: percent }}
-            style={{
-              height: 8,
-              borderRadius: 8,
-              overflow: "hidden",
-              backgroundColor: c.line,
-            }}
-          >
+    <View
+      style={{
+        ...row,
+        gap: 10,
+        borderColor: c.line,
+        borderWidth: 1,
+        borderRadius: 18,
+        padding: 12,
+        marginVertical: 5,
+        backgroundColor: c.surface,
+      }}
+    >
+      <Mark size={22} />
+      <View style={{ flex: 1, gap: 3 }}>
+        <Text style={{ color: c.ink, fontWeight: "600" }} numberOfLines={1}>
+          {name}
+        </Text>
+        <Text style={small} numberOfLines={2}>
+          {error ||
+            (doc
+              ? doc.status === "indexed"
+                ? "Ready to ask"
+                : "Saved · Check Files"
+              : (percent === 100
+                  ? "Processing"
+                  : "Uploading " + percent + "%") +
+                " · " +
+                elapsed +
+                "s")}
+        </Text>
+        {!finished && (
+          <View style={{ height: 3, backgroundColor: c.line, borderRadius: 4 }}>
             <View
               style={{
+                height: 3,
                 width: percent + "%",
-                height: 8,
                 backgroundColor: c.orange,
               }}
             />
           </View>
-          <View style={{ ...row, justifyContent: "space-between" }}>
-            <Text style={{ ...small, color: c.rust }}>
-              {percent}% · {(loaded / 1e6).toFixed(2)} /{" "}
-              {(total / 1e6).toFixed(2)} MB
-            </Text>
-            <Text style={small}>
-              {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}{" "}
-              elapsed
-            </Text>
-          </View>
-          <Text style={small}>
-            {percent === 100
-              ? "Upload complete. Preparing the document for questions…"
-              : "Keep SmartDoc open until the upload finishes."}
-          </Text>
-        </View>
+        )}
       </View>
-    </Modal>
+      {doc?.status === "indexed" && (
+        <Tap onPress={open} style={{ padding: 8 }}>
+          <Text style={{ color: c.rust, fontWeight: "600" }}>Ask</Text>
+        </Tap>
+      )}
+      {finished ? (
+        <Tap
+          onPress={close}
+          style={{ padding: 8 }}
+          accessibilityLabel="Dismiss"
+        >
+          <Icon name="x" size={17} />
+        </Tap>
+      ) : (
+        <ActivityIndicator color={c.orange} />
+      )}
+    </View>
   );
 }

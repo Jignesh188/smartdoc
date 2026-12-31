@@ -4,7 +4,6 @@ import Svg, { Path } from "react-native-svg";
 import { Icon, Tap } from "./UI";
 import { useTheme } from "../theme";
 export function Mark({ size = 24 }) {
-  const { c, small, title, card, field, row } = useTheme();
   return (
     <Svg width={size} height={size} viewBox="0 0 32 32">
       <Path
@@ -22,7 +21,7 @@ export function Mark({ size = 24 }) {
   );
 }
 export function Field({ placeholder, secureTextEntry, icon, ...props }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, field, row } = useTheme();
   const [focus, setFocus] = useState(false),
     [visible, setVisible] = useState(false);
   const ref = useRef();

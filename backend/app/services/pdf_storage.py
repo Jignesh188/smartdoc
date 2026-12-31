@@ -156,6 +156,7 @@ async def delete_workspace_data(user_id, *, workspace_id=None, delete_account=Fa
 
     async def detach(session):
         await db.workspaces.delete_many(workspaces, session=session)
+        await db.pdf_jobs.delete_many(owner, session=session)
         async for source in db.sources.find(owner, session=session):
             await schedule_cleanup(source, session)
         # Commit the deletion and durable provider cleanup receipts together.

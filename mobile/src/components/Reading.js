@@ -60,7 +60,7 @@ function spans(tokens, refs, cite, c) {
   });
 }
 export function Reading({ text = "", refs, cite }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, row } = useTheme();
   const blocks = React.useMemo(() => {
     try {
       return marked.lexer(text, { gfm: true });

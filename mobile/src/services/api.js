@@ -59,10 +59,6 @@ export async function request(path, body, retry = true, options = {}) {
     options.signal?.removeEventListener("abort", cancel);
   }
 }
-export async function restore() {
-  const session = await request("/auth/session?profile=true");
-  return session.user ?? null;
-}
 
 async function pages(path, size = 100) {
   const all = [];
@@ -153,7 +149,7 @@ export function upload(id, name, bytes, progress) {
   if (!bytes.length || bytes.length > 4500000)
     throw new Error("Choose a non-empty PDF up to 4.5 MB.");
   return request(
-    "/sources/upload?workspace_id=" +
+    "/sources/upload?background=true&workspace_id=" +
       encodeURIComponent(id) +
       "&filename=" +
       encodeURIComponent(name),
@@ -204,4 +200,31 @@ export function rename(id, title) {
   return request("/chat/sessions/" + encodeURIComponent(id), { title }, true, {
     method: "PATCH",
   });
+}
+
+export async function bootstrap() {
+  const result = await request(
+    "/auth/session?profile=true&workspaces=true&compact=true",
+  );
+  return {
+    user: result.user || null,
+    spaces: result.workspaces || [],
+    more: result.has_more,
+  };
+}
+export async function followUpload(
+  result,
+  live,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  let delay = 1500;
+  while (result.job_id && live()) {
+    await wait(delay);
+    if (!live()) return null;
+    result = await request(
+      "/sources/jobs/" + encodeURIComponent(result.job_id),
+    );
+    delay = Math.min(delay + 750, 6000);
+  }
+  return live() ? result : null;
 }

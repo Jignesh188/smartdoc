@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Alert, View, Text } from "react-native";
+import { Alert, View } from "react-native";
 import {
   ExpoSpeechRecognitionModule as speech,
   useSpeechRecognitionEvent,
@@ -7,7 +7,7 @@ import {
 import { Tap, Icon } from "./UI";
 import { useTheme } from "../theme";
 export function Voice({ draft, setDraft, busy, active, setActive }) {
-  const { c, small, title, card, field, row } = useTheme();
+  const { c, row } = useTheme();
   const original = useRef(""),
     listening = useRef(false);
   const [waiting, setWaiting] = useState(false);
